@@ -210,27 +210,30 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Hide every rendered element below `start`. With stopAtUserRow, the walk
-     * halts at the next user message (which owns its own trigger row); either
-     * way it halts at the composer area (an element containing a textarea) so
-     * the input box always survives.
+     * Hide every element in document order from `start` (exclusive) until
+     * `isBoundary` matches. Element-level granularity: stale content nested
+     * inside a shared container is hidden individually while the boundary
+     * subtree survives. Never hides the composer (an element with a textarea).
      */
-    function hideBelow(start, stopAtUserRow) {
-      const hide = []
-      let el = start
-      let levels = 0
-      while (el !== null && el.parentElement !== null && levels < 8) {
-        levels += 1
-        let sib = el.nextElementSibling
-        while (sib !== null) {
-          if (sib.querySelector('textarea')) return hide
-          if (stopAtUserRow && sib.querySelector('[data-edit-send]')) return hide
-          hide.push(sib)
-          sib = sib.nextElementSibling
-        }
-        el = el.parentElement
+    function hideRange(start, isBoundary) {
+      let walker = null
+      try {
+        walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
+      } catch {
+        return
       }
-      return hide
+      let el = walker.currentNode
+      while (el !== null && el !== start) el = walker.nextNode()
+      if (el === null) return
+      const hide = []
+      let cur = walker.nextNode()
+      while (cur !== null) {
+        if (cur.querySelector('textarea')) break
+        if (isBoundary(cur)) break
+        hide.push(cur)
+        cur = walker.nextNode()
+      }
+      hide.forEach(node => { node.style.display = 'none' })
     }
 
     /** The row that carries the re-answer request (the edit-continuation injection). */
@@ -249,21 +252,10 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    /** Whether `sib` lies at or after the marker in document order. */
-    function afterMarker(marker, sib) {
-      try {
-        return !!(marker.compareDocumentPosition(sib) & Node.DOCUMENT_POSITION_FOLLOWING)
-      } catch {
-        return true
-      }
-    }
-
     /**
      * Hide the stale exchanges below an edit, keeping the re-answer visible.
      * Retries until the re-answer trigger row appears (it may render after the
-     * restore). The walk stops at the first element that contains the marker or
-     * lies after it in document order — position-based, so nesting cannot hide
-     * the re-answer. If the marker never appears, nothing is hidden.
+     * restore). If the marker never appears, nothing is hidden.
      */
     function scheduleEditScreen(root, inserted) {
       const delays = [0, 600, 1500, 3000, 5000]
@@ -277,23 +269,37 @@ window.__ModuleLoader__.load({
           }
           return
         }
-        const hide = []
-        let el = inserted
-        let levels = 0
-        while (el !== null && el.parentElement !== null && levels < 8) {
-          levels += 1
-          let sib = el.nextElementSibling
-          while (sib !== null) {
-            if (sib === marker || sib.contains(marker) || afterMarker(marker, sib)) break
-            hide.push(sib)
-            sib = sib.nextElementSibling
-          }
-          if (sib !== null) break
-          el = el.parentElement
-        }
-        hide.forEach(node => { node.style.display = 'none' })
+        hideRange(inserted, cur => cur === marker || cur.contains(marker))
       }
       attempt()
+    }
+
+    /**
+     * Boundary predicate for a delete: stop at the next user message (matched
+     * by its bubble text from the Chat snapshot, so rendering timing cannot
+     * over-hide) or at any trigger row. Only the targeted exchange hides.
+     */
+    function deleteBoundary(nodes, messageId) {
+      const users = collectUserNodes(nodes)
+        .map(node => {
+          const data = node.data
+          const text = (data && data.content || [])
+            .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
+            .map(block => block.text)
+            .join('')
+          const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
+          return { messageId: data === null || typeof data !== 'object' ? '' : String(data.messageId), text, seq }
+        })
+        .filter(entry => entry.text !== '')
+        .sort((left, right) => left.seq - right.seq)
+      const index = users.findIndex(entry => entry.messageId === String(messageId))
+      const next = index === -1 ? null : users[index + 1] || null
+      const nextText = next === null ? null : next.text
+      return (cur) => {
+        if (cur.querySelector('[data-edit-send]')) return true
+        if (nextText !== null && cur.textContent.includes(nextText)) return true
+        return false
+      }
     }
 
     /** Insert the corrected text where the original question was. */
@@ -364,7 +370,7 @@ window.__ModuleLoader__.load({
           // correct view (that is what used to eat the re-answer).
           const visible = bubbleTextsFromDom(root)
           if (visible.length > 0) {
-            hideBelow(root, true).forEach(el => { el.style.display = 'none' })
+            hideRange(root, deleteBoundary(nodes, target.messageId))
           }
         } else if (entry.status === 'edited') {
           setStatus('edited')
