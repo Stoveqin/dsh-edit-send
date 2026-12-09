@@ -296,32 +296,52 @@ window.__ModuleLoader__.load({
       return lines.join(' ; ')
     }
 
-    /** The row that carries the re-answer request (the edit-continuation injection). */
-    function findReanswerMarker(root) {
-      let el = root
-      for (let level = 0; level < 10; level += 1) {
-        if (el === null) return null
-        const candidates = el.querySelectorAll ? Array.prototype.slice.call(el.querySelectorAll('*')) : []
+    /** Find the re-answer injection row anywhere in the document (smallest match). */
+    function findReanswerMarker() {
+      let best = null
+      try {
+        const candidates = document.querySelectorAll('*')
         for (const candidate of candidates) {
-          if (candidate !== root && (candidate.textContent || '').includes('please answer the corrected version')) {
-            return candidate
-          }
+          if (candidate.nodeType !== 1) continue
+          const text = candidate.textContent || ''
+          if (text.indexOf('please answer the corrected version') === -1) continue
+          if (best === null || text.length < best.textContent.length) best = candidate
         }
-        el = el.parentElement
+      } catch {
+        return null
       }
-      return null
+      return best
+    }
+
+    /** Move the re-answer turn (marker through its last element) after `row`. */
+    function moveReanswerAfter(row, marker) {
+      const parent = marker.parentElement
+      if (parent === null || row.parentElement === null) return
+      const siblings = Array.prototype.slice.call(parent.children)
+      const start = siblings.indexOf(marker)
+      if (start === -1) return
+      const items = []
+      for (let i = start; i < siblings.length; i += 1) {
+        const sib = siblings[i]
+        if (sib.querySelector('[data-edit-send]')) break
+        if (sib.querySelector('textarea')) break
+        items.push(sib)
+      }
+      if (items.length === 0) return
+      let ref = row.nextSibling
+      for (const item of items) row.parentNode.insertBefore(item, ref)
     }
 
     /**
-     * Hide the stale exchanges below an edit, keeping the re-answer visible.
-     * Retries until the re-answer trigger row appears (it may render after the
-     * restore). If the marker never appears, nothing is hidden.
+     * Hide the stale exchanges below an edit and move the re-answer turn right
+     * after the edited question. Retries until the marker appears (it renders
+     * at the bottom, possibly after the restore).
      */
-    function scheduleEditScreen(root, inserted, onFail) {
+    function scheduleEditScreen(row, inserted, onFail) {
       const delays = [0, 600, 1500, 3000, 5000]
       let index = 0
       function attempt() {
-        const marker = findReanswerMarker(root)
+        const marker = findReanswerMarker()
         if (marker === null) {
           if (index < delays.length - 1) {
             index += 1
@@ -331,8 +351,8 @@ window.__ModuleLoader__.load({
           }
           return
         }
-        const hidden = hideRange(inserted, marker, composerElement())
-        if (hidden.length === 0 && onFail !== undefined) onFail()
+        hideRange(inserted, marker, composerElement())
+        moveReanswerAfter(row, marker)
       }
       attempt()
     }
