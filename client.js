@@ -209,13 +209,32 @@ window.__ModuleLoader__.load({
       return []
     }
 
+    /** The element's own text (not descendants'), so boundaries match without wrapper false positives. */
+    function directText(el) {
+      let out = ''
+      const children = Array.prototype.slice.call(el.childNodes)
+      for (const child of children) {
+        if (child.nodeType === 3) out += child.nodeValue || ''
+      }
+      return out
+    }
+
+    /** Whether `cur` follows `boundary` in document order. */
+    function afterPosition(boundary, cur) {
+      try {
+        return !!(boundary.compareDocumentPosition(cur) & Node.DOCUMENT_POSITION_FOLLOWING)
+      } catch {
+        return true
+      }
+    }
+
     /**
-     * Hide every element in document order from `start` (exclusive) until
-     * `isBoundary` matches. Element-level granularity: stale content nested
-     * inside a shared container is hidden individually while the boundary
-     * subtree survives. Never hides the composer (an element with a textarea).
+     * Hide every element after `start` that precedes `boundary` in document
+     * order. Elements containing the boundary are skipped (their stale
+     * descendants are hidden individually); the boundary subtree survives.
+     * Never hides the composer (an element with a textarea).
      */
-    function hideRange(start, isBoundary) {
+    function hideRange(start, boundary) {
       let walker = null
       try {
         walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
@@ -229,7 +248,13 @@ window.__ModuleLoader__.load({
       let cur = walker.nextNode()
       while (cur !== null) {
         if (cur.querySelector('textarea')) break
-        if (isBoundary(cur)) break
+        if (boundary !== null) {
+          if (cur === boundary || cur.contains(boundary)) {
+            cur = walker.nextNode()
+            continue
+          }
+          if (afterPosition(boundary, cur)) break
+        }
         hide.push(cur)
         cur = walker.nextNode()
       }
@@ -269,17 +294,13 @@ window.__ModuleLoader__.load({
           }
           return
         }
-        hideRange(inserted, cur => cur === marker || cur.contains(marker))
+        hideRange(inserted, marker)
       }
       attempt()
     }
 
-    /**
-     * Boundary predicate for a delete: stop at the next user message (matched
-     * by its bubble text from the Chat snapshot, so rendering timing cannot
-     * over-hide) or at any trigger row. Only the targeted exchange hides.
-     */
-    function deleteBoundary(nodes, messageId) {
+    /** The text of the next user node after `messageId` (the delete boundary). */
+    function nextQuestionText(nodes, messageId) {
       const users = collectUserNodes(nodes)
         .map(node => {
           const data = node.data
@@ -294,12 +315,29 @@ window.__ModuleLoader__.load({
         .sort((left, right) => left.seq - right.seq)
       const index = users.findIndex(entry => entry.messageId === String(messageId))
       const next = index === -1 ? null : users[index + 1] || null
-      const nextText = next === null ? null : next.text
-      return (cur) => {
-        if (cur.querySelector('[data-edit-send]')) return true
-        if (nextText !== null && cur.textContent.includes(nextText)) return true
-        return false
+      return next === null ? null : next.text
+    }
+
+    /** The element that renders the next question's text (the delete boundary). */
+    function findNextQuestionElement(start, nextText) {
+      if (nextText === null || nextText === '') return null
+      let walker = null
+      try {
+        walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
+      } catch {
+        return null
       }
+      let el = walker.currentNode
+      while (el !== null && el !== start) el = walker.nextNode()
+      if (el === null) return null
+      let cur = walker.nextNode()
+      while (cur !== null) {
+        if (cur.querySelector('textarea')) return null
+        const own = directText(cur).trim()
+        if (own !== '' && own.includes(nextText)) return cur
+        cur = walker.nextNode()
+      }
+      return null
     }
 
     /** Insert the corrected text where the original question was. */
@@ -370,7 +408,7 @@ window.__ModuleLoader__.load({
           // correct view (that is what used to eat the re-answer).
           const visible = bubbleTextsFromDom(root)
           if (visible.length > 0) {
-            hideRange(root, deleteBoundary(nodes, target.messageId))
+            hideRange(root, findNextQuestionElement(root, nextQuestionText(nodes, target.messageId)))
           }
         } else if (entry.status === 'edited') {
           setStatus('edited')
