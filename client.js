@@ -188,14 +188,22 @@ window.__ModuleLoader__.load({
       return []
     }
 
-    /** Hide every rendered element below `start` until the next user message (which owns its own trigger row). */
-    function hideUntilNextUserRow(start) {
+    /**
+     * Hide every rendered element below `start`. With stopAtUserRow, the walk
+     * halts at the next user message (which owns its own trigger row); either
+     * way it halts at the composer area (an element containing a textarea) so
+     * the input box always survives.
+     */
+    function hideBelow(start, stopAtUserRow) {
       const hide = []
       let el = start
-      while (el !== null && el.parentElement !== null) {
+      let levels = 0
+      while (el !== null && el.parentElement !== null && levels < 8) {
+        levels += 1
         let sib = el.nextElementSibling
         while (sib !== null) {
-          if (sib.querySelector('[data-edit-send]')) return hide
+          if (sib.querySelector('textarea')) return hide
+          if (stopAtUserRow && sib.querySelector('[data-edit-send]')) return hide
           hide.push(sib)
           sib = sib.nextElementSibling
         }
@@ -271,7 +279,9 @@ window.__ModuleLoader__.load({
         const root = rootRef.current
         if (root !== null) {
           const inserted = showReplacementText(root, draft)
-          hideUntilNextUserRow(inserted).forEach(el => { el.style.display = 'none' })
+          // The edit removes every exchange below, so everything below the
+          // corrected text is hidden until the composer area.
+          hideBelow(inserted, false).forEach(el => { el.style.display = 'none' })
         }
       }
 
@@ -300,7 +310,9 @@ window.__ModuleLoader__.load({
         setMode('collapsed')
         const root = rootRef.current
         if (root !== null) {
-          hideUntilNextUserRow(root).forEach(el => { el.style.display = 'none' })
+          // Delete removes this question and its answer only; later questions
+          // survive, so the walk stops at their trigger rows (or the composer).
+          hideBelow(root, true).forEach(el => { el.style.display = 'none' })
         }
       }
 

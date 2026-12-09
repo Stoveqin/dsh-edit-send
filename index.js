@@ -96,10 +96,11 @@ function editUserMessage(agent, messageId, text) {
     return { ok: false, error: `No sent user message with id ${messageId}` }
   }
   const originalSeq = anchorSeqOf(anchor)
-  // The replacement range covers the question and everything below it (the old
-  // answer and any tool results), so the edit overwrites the whole exchange:
-  // the bubble updates in place and the stale answer disappears.
-  const endSeq = replyChainEnd(session, anchor)
+  // The replacement range extends to the surface tail: every exchange below
+  // the edited question disappears together with the stale answer, so the new
+  // answer follows the corrected question directly.
+  const nodes = session.surface.nodes
+  const endSeq = nodes.length > 0 ? nodes[nodes.length - 1] : anchor.seq
   replaceUserMessage(session, anchor, endSeq,
     text.trim().length === 0 ? [] : [{ type: 'text', text }],
     { edited: true, originalSeq })
@@ -191,8 +192,8 @@ export function apply(ctx) {
   ctx.effect(() => ctx.tools.register({
     name: 'edit_message',
     description: 'Edit or delete an already-sent user message in this Session. '
-      + 'Use action "edit" with the replacement text: the question is overwritten in place together with the answer below it, then the model re-answers the corrected question. '
-      + 'Use action "delete" to remove the question and its whole answer from model history together. '
+      + 'Use action "edit" with the replacement text: the question is overwritten in place and every exchange below it disappears, then the model re-answers the corrected question. '
+      + 'Use action "delete" to remove the question and its answer from model history together. '
       + 'The original messages stay in the append-only log; only the model-visible surface changes. '
       + 'Find the messageId of a sent user message with session_event_read or session_event_search.',
     parameters: {

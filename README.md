@@ -29,8 +29,8 @@ git+https://github.com/Stoveqin/dsh-edit-send.git
 ## 行为说明
 
 - 删除会把「问题 + 之后的整条回答（含中间工具结果）」从模型历史中移除，直到下一条你发送的问题为止。
-- 编辑保存后，问题连同其下方的旧回答被一起覆盖（原地编辑）：屏幕上问题文字直接变成新内容、旧回答消失，模型随即基于修正后的问题重新回答；重新回答以上下文行形式提交，不会另起一条用户消息。
-- 删除确认后，屏幕上问题与回答一起隐藏（模型历史同步移除）。
+- 编辑保存后，问题连同其下方**所有**问答被一起覆盖（之后的内容全部清掉）：屏幕上问题文字直接变成新内容、下方旧对话全部消失，模型随即基于修正后的问题重新回答；重新回答以上下文行形式提交，不会另起一条用户消息。
+- 删除确认后，屏幕上问题与回答一起隐藏（模型历史同步移除），输入框不受影响。
 - Chat 界面按原始日志渲染：被删内容在屏幕上仍可见（问题行带「已删除」占位条），即「对模型隐藏」而非「对眼睛隐藏」。
 - 编辑过的消息可再次编辑；原始日志可用 session_event_* 工具找回。
 - 删除**整个会话**（对话文件本身）不属于本插件范围：本 profile 已安装 `dsh-session-trash`（回收站，3 天可恢复）处理整会话删除。
@@ -70,8 +70,8 @@ Requires a recent DSH (needs `ctx.commands`, `ctx.tools.register`, and session s
 ### Behavior notes
 
 - Deleting removes the question plus the whole reply chain (including intermediate tool results) from model history, up to the next human-sent question.
-- After saving an edit, the question together with the old answer below it is overwritten in place: on screen the question text becomes the new content and the stale answer disappears, then the model re-answers the corrected question as an injected context row (no new user bubble).
-- After confirming a delete, the question and the answer disappear from the screen too (the model history is cleaned by the Host).
+- After saving an edit, the question together with **every exchange below it** is overwritten in place: on screen the question text becomes the new content and everything below disappears, then the model re-answers the corrected question as an injected context row (no new user bubble).
+- After confirming a delete, the question and the answer disappear from the screen too (the model history is cleaned by the Host); the composer stays usable.
 - Chat renders the raw log, so deleted content stays visible on screen (with a deleted placeholder) — this hides it from the model, not from the eye.
 - Edited messages can be edited again; originals remain recoverable via session_event_* tools.
 - Deleting an **entire session** (the session file itself) is out of scope for this plugin; the `dsh-session-trash` plugin (recycle bin, 3-day restore) handles whole-session deletion.
