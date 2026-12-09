@@ -233,6 +233,48 @@ window.__ModuleLoader__.load({
       return hide
     }
 
+    /** The row that carries the re-answer request (the edit-continuation injection). */
+    function findReanswerMarker(root) {
+      let el = root
+      for (let level = 0; level < 6; level += 1) {
+        if (el === null) return null
+        const candidates = el.querySelectorAll ? Array.prototype.slice.call(el.querySelectorAll('*')) : []
+        for (const candidate of candidates) {
+          if (candidate !== root && (candidate.textContent || '').includes('The question above was edited')) {
+            return candidate
+          }
+        }
+        el = el.parentElement
+      }
+      return null
+    }
+
+    /**
+     * Hide the stale exchanges below an edit, keeping the re-answer visible:
+     * everything between the corrected text and the re-answer trigger row is
+     * hidden; from the trigger row down (the model's new answer) survives.
+     */
+    function applyEditScreen(root, inserted) {
+      const marker = findReanswerMarker(root)
+      if (marker !== null) {
+        const hide = []
+        let el = inserted
+        let levels = 0
+        while (el !== null && el.parentElement !== null && levels < 8) {
+          levels += 1
+          let sib = el.nextElementSibling
+          while (sib !== null) {
+            if (sib === marker || sib.contains(marker)) return hide
+            hide.push(sib)
+            sib = sib.nextElementSibling
+          }
+          el = el.parentElement
+        }
+        return hide
+      }
+      return hideBelow(inserted, true)
+    }
+
     /** Insert the corrected text where the original question was. */
     function showReplacementText(root, text) {
       const div = document.createElement('div')
@@ -260,14 +302,24 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState(null)
       const rootRef = useRef(null)
       const committedRef = useRef(false)
+      const appliedRef = useRef(false)
+      const [nodesReady, setNodesReady] = useState(false)
+
+      // Retry the restore once the Chat window has loaded its nodes.
+      React.useEffect(() => {
+        if (collectUserNodes(nodes).length > 0) setNodesReady(true)
+      }, [nodes])
 
       // Restore the persisted screen state on mount: after a restart the Chat
       // re-renders from the raw log, so the modified view is reapplied here.
       React.useEffect(() => {
+        if (!nodesReady) return undefined
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid === null) return undefined
         const target = resolveTarget(nodes, rootRef)
         if (target.diagnostic !== undefined) return undefined
+        if (appliedRef.current) return undefined
+        appliedRef.current = true
         const state = loadState(sid)
         const entry = state[target.messageId]
         // Prune entries for messages that no longer exist in this window.
@@ -290,10 +342,10 @@ window.__ModuleLoader__.load({
         } else if (entry.status === 'edited') {
           setStatus('edited')
           const inserted = showReplacementText(root, entry.text || '')
-          hideBelow(inserted, false).forEach(el => { el.style.display = 'none' })
+          applyEditScreen(root, inserted).forEach(el => { el.style.display = 'none' })
         }
         return undefined
-      }, [])
+      }, [nodesReady, nodes])
 
       // Inline editing: while editing, the bubble's rendered text is hidden and the
       // textarea takes its place, so the question is edited in place.
@@ -334,9 +386,13 @@ window.__ModuleLoader__.load({
         const root = rootRef.current
         if (root !== null) {
           const inserted = showReplacementText(root, draft)
-          // The edit removes every exchange below, so everything below the
-          // corrected text is hidden until the composer area.
-          hideBelow(inserted, false).forEach(el => { el.style.display = 'none' })
+          // The edit removes every exchange below, but the re-answer trigger
+          // row (created by the follow-up) and the new answer below it survive.
+          applyEditScreen(root, inserted).forEach(el => { el.style.display = 'none' })
+          // The trigger row may still be rendering; re-apply once it appears.
+          window.setTimeout(() => {
+            applyEditScreen(root, inserted).forEach(el => { el.style.display = 'none' })
+          }, 1200)
         }
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
