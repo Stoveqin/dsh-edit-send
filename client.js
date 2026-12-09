@@ -320,14 +320,22 @@ window.__ModuleLoader__.load({
           inject: (sessionId) => ({
             edit: async (messageId, text) => {
               const result = await ctx.remote.commands.execute(sessionId, `/edituser ${messageId} ${toBase64(text)}`, [])
-              if (result === undefined || result.result === undefined) return { ok: false, error: 'edit command failed' }
-              if (result.result.kind === 'error') return { ok: false, error: result.result.text || 'edit failed' }
+              if (result === undefined || result.ok === false) {
+                return { ok: false, error: (result && result.error && result.error.message) || 'edit command failed' }
+              }
+              const outcome = result.value && result.value.result
+              if (outcome === undefined) return { ok: false, error: 'edit command failed' }
+              if (outcome.kind === 'error') return { ok: false, error: outcome.text || 'edit failed' }
               return { ok: true }
             },
             remove: async (messageId) => {
               const result = await ctx.remote.commands.execute(sessionId, `/deluser ${messageId}`, [])
-              if (result === undefined || result.result === undefined) return { ok: false, error: 'delete command failed' }
-              if (result.result.kind === 'error') return { ok: false, error: result.result.text || 'delete failed' }
+              if (result === undefined || result.ok === false) {
+                return { ok: false, error: (result && result.error && result.error.message) || 'delete command failed' }
+              }
+              const outcome = result.value && result.value.result
+              if (outcome === undefined) return { ok: false, error: 'delete command failed' }
+              if (outcome.kind === 'error') return { ok: false, error: outcome.text || 'delete failed' }
               return { ok: true }
             },
           }),

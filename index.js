@@ -96,9 +96,14 @@ function editUserMessage(agent, messageId, text) {
     return { ok: false, error: `No sent user message with id ${messageId}` }
   }
   const originalSeq = anchorSeqOf(anchor)
-  replaceUserMessage(session, anchor, anchor.seq,
+  // The replacement range covers the question and everything below it (the old
+  // answer and any tool results), so the edit overwrites the whole exchange:
+  // the bubble updates in place and the stale answer disappears.
+  const endSeq = replyChainEnd(session, anchor)
+  replaceUserMessage(session, anchor, endSeq,
     text.trim().length === 0 ? [] : [{ type: 'text', text }],
     { edited: true, originalSeq })
+  reanswer(agent, text)
   return { ok: true, originalSeq }
 }
 
@@ -120,14 +125,14 @@ function deleteUserMessage(agent, messageId) {
   return { ok: true, originalSeq }
 }
 
-/** Submit the edited text as a new turn so the model answers it again. */
+/** Submit a re-answer turn that renders as an injected context row, not a new user bubble. */
 function reanswer(agent, text) {
   try {
     agent.followup({
       id: randomUUID(),
       role: 'user',
-      content: [{ type: 'text', text }],
-      source: { kind: 'user' },
+      content: [{ type: 'text', text: `The question above was edited; please answer the corrected version:\n\n${text}` }],
+      source: { kind: 'edit-continuation' },
     })
   } catch {
     // A disposed agent cannot start the follow-up; the edit itself stands.
@@ -159,8 +164,7 @@ function applyCommand(invocation, action, rawInput) {
   if (action === 'edituser') {
     const result = editUserMessage(invocation.agent, parsed.messageId, parsed.text)
     if (!result.ok) return { kind: 'error', text: result.error }
-    reanswer(invocation.agent, parsed.text)
-    return { kind: 'success', text: `Sent message ${parsed.messageId} was edited; a new answer follows (original seq ${result.originalSeq}).` }
+    return { kind: 'success', text: `Sent message ${parsed.messageId} was edited in place; a re-answer follows (original seq ${result.originalSeq}).` }
   }
   const result = deleteUserMessage(invocation.agent, parsed.messageId)
   if (!result.ok) return { kind: 'error', text: result.error }
@@ -187,7 +191,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.tools.register({
     name: 'edit_message',
     description: 'Edit or delete an already-sent user message in this Session. '
-      + 'Use action "edit" with the replacement text to rewrite what the model sees for that message, then submit it as a new turn so the model answers it again. '
+      + 'Use action "edit" with the replacement text: the question is overwritten in place together with the answer below it, then the model re-answers the corrected question. '
       + 'Use action "delete" to remove the question and its whole answer from model history together. '
       + 'The original messages stay in the append-only log; only the model-visible surface changes. '
       + 'Find the messageId of a sent user message with session_event_read or session_event_search.',
