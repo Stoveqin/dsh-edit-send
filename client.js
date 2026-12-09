@@ -99,15 +99,12 @@ window.__ModuleLoader__.load({
       return []
     }
 
-    /** Whether a node's text matches one of the DOM candidates. */
+    /** Whether a node's text exactly matches a DOM candidate (strict: no
+     * substring guessing — that is what deleted the wrong Q&A). */
     function textMatches(nodeText, candidate) {
       if (nodeText === candidate) return true
       const norm = (value) => value.replace(/\s+/g, ' ').trim()
-      const a = norm(nodeText)
-      const b = norm(candidate)
-      if (a === '' || b === '') return false
-      if (a === b) return true
-      return a.includes(b) || b.includes(a)
+      return norm(nodeText) !== '' && norm(nodeText) === norm(candidate)
     }
 
     /** Collect user-kind nodes from the Chat node store (Map-like or plain). */
@@ -464,6 +461,7 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
+      const [diag, setDiag] = useState('')
       const rootRef = useRef(null)
       const committedRef = useRef(false)
       const appliedRef = useRef(false)
@@ -543,7 +541,8 @@ window.__ModuleLoader__.load({
           const state = loadState(sid)
           state[target.messageId] = { status: 'edited', text: draft }
           saveState(sid, state)
-          applyPersisted(sid, nodes, rootRef, (message) => setError(message))
+          applyPersisted(sid, nodes, rootRef, (message) => { setError(message); setDiag(message) })
+          setDiag(`编辑目标=${target.messageId}`)
         }
       }
 
@@ -575,7 +574,13 @@ window.__ModuleLoader__.load({
           const state = loadState(sid)
           state[target.messageId] = { status: 'deleted' }
           saveState(sid, state)
-          applyPersisted(sid, nodes, rootRef, (message) => setError(message))
+          applyPersisted(sid, nodes, rootRef, (message) => { setError(message); setDiag(message) })
+          const root = rootRef.current
+          if (root !== null) {
+            const boundary = findNextQuestionElement(root, nextQuestionText(nodes, target.messageId))
+            const hidden = hideRange(root, boundary, composerElement())
+            setDiag(`删除目标=${target.messageId} 边界=${boundary === null ? '无' : boundary.tagName} 隐藏=${hidden.length}项`)
+          }
         }
       }
 
@@ -653,7 +658,14 @@ window.__ModuleLoader__.load({
       if (error !== null) {
         children.push(h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error))
       }
-      return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': `${status}/${mode}` }, children)
+      const row = h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': `${status}/${mode}` }, children)
+      if (diag !== '') {
+        return [row, h('div', {
+          style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', opacity: 0.8, padding: '1px 0', wordBreak: 'break-all', cursor: 'text', userSelect: 'all' },
+          title: 'diagnostic — copy this line and send it to the plugin author',
+        }, diag)]
+      }
+      return row
     }
 
     return {
