@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Edit sent messages",
+    "description": "Edit or delete already-sent user messages. Edits and deletions rewrite the model-visible history through Session surface replacement, so the model sees the corrected conversation on later turns.",
+    "detail": "docs/DETAIL.md"
+  }
+}
