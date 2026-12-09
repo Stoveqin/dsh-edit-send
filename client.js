@@ -341,12 +341,20 @@ window.__ModuleLoader__.load({
       return best
     }
 
-    /** Move the answer element and its turn rows (up to trigger rows) after `row`. */
-    function moveAnswerAfter(row, answerEl) {
-      const parent = answerEl.parentElement
+    /** Move the answer element (unwrapped to its turn row) after `anchor`. */
+    function moveAnswerAfter(row, answerEl, anchor) {
+      // Unwrap wrapper layers to the turn-level element.
+      let el = answerEl
+      let guard = 0
+      while (guard < 10) {
+        guard += 1
+        if (el === null || el.children.length === 0 || el.children.length > 1) break
+        el = el.children[0]
+      }
+      const parent = el.parentElement
       if (parent === null || row.parentElement === null) return
       const siblings = Array.prototype.slice.call(parent.children)
-      const start = siblings.indexOf(answerEl)
+      const start = siblings.indexOf(el)
       if (start === -1) return
       const items = []
       for (let i = start; i >= 0; i -= 1) {
@@ -358,11 +366,13 @@ window.__ModuleLoader__.load({
       while (end < siblings.length) {
         const sib = siblings[end]
         if (sib.querySelector('[data-edit-send]')) break
+        if (sib.querySelector('textarea')) break
         items.push(sib)
         end += 1
       }
       if (items.length === 0) return
-      let ref = row.nextSibling
+      // Land the answer after the replacement question text (or the row).
+      let ref = anchor !== null && anchor.isConnected ? anchor.nextSibling : row.nextSibling
       for (const item of items) row.parentNode.insertBefore(item, ref)
     }
 
@@ -386,7 +396,7 @@ window.__ModuleLoader__.load({
           return
         }
         hideRange(inserted, findNextTriggerRow(inserted), composerElement())
-        moveAnswerAfter(row, answerEl)
+        moveAnswerAfter(row, answerEl, inserted)
       }
       attempt()
     }
@@ -475,6 +485,19 @@ window.__ModuleLoader__.load({
           scheduleEditScreen(root, inserted, nodes, () => {
             if (onFail !== undefined) onFail(`diag: edit marker not found; ${describeDom(root)}`)
           })
+          // Safety net: React re-renders may wipe the replacement; keep the
+          // question visible at all times.
+          window.setTimeout(() => {
+            const root2 = rootRef.current
+            if (root2 === null) return
+            const cur = root2.parentElement !== null
+              ? root2.parentElement.querySelector('[data-edit-send-replacement]')
+              : null
+            if (cur === null || !cur.isConnected || cur.style.display === 'none') {
+              const fresh = showReplacementText(root2, entry.text || '')
+              hideRange(fresh, findNextTriggerRow(fresh), composerElement())
+            }
+          }, 4000)
         }
       }
     }
