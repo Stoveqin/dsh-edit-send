@@ -259,14 +259,17 @@ window.__ModuleLoader__.load({
       while (cur !== null) {
         if (noHide !== null && (cur === noHide || cur.contains(noHide))) break
         if (cur.querySelector('textarea')) break
+        // Universal boundary: another trigger row (every message owns one).
+        if (boundary === null && cur.querySelector('[data-edit-send]')) break
         if (boundary !== null) {
           if (cur === boundary || cur.contains(boundary)) {
             cur = walker.nextNode()
-          continue
-        }
+            continue
+          }
           if (afterPosition(boundary, cur)) break
         }
         hide.push(cur)
+        if (hide.length >= 200) break
         cur = walker.nextNode()
       }
       hide.forEach(node => { node.style.display = 'none' })
@@ -353,9 +356,8 @@ window.__ModuleLoader__.load({
       return next === null ? null : next.text
     }
 
-    /** The element that renders the next question's text (the delete boundary). */
-    function findNextQuestionElement(start, nextText) {
-      if (nextText === null || nextText === '') return null
+    /** The next message's trigger row (the universal delete boundary). */
+    function findNextTriggerRow(start) {
       let walker = null
       try {
         walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
@@ -368,8 +370,7 @@ window.__ModuleLoader__.load({
       let cur = walker.nextNode()
       while (cur !== null) {
         if (cur.querySelector('textarea')) return null
-        const own = directText(cur).trim()
-        if (own !== '' && own.includes(nextText)) return cur
+        if (cur !== start && cur.querySelector('[data-edit-send]')) return cur
         cur = walker.nextNode()
       }
       return null
@@ -404,7 +405,7 @@ window.__ModuleLoader__.load({
       if (entry.status === 'deleted') {
         const visible = bubbleTextsFromDom(root)
         if (visible.length > 0) {
-          const hidden = hideRange(root, findNextQuestionElement(root, nextQuestionText(nodes, target.messageId)), composerElement())
+          const hidden = hideRange(root, findNextTriggerRow(root), composerElement())
           if (hidden.length === 0 && onFail !== undefined) {
             onFail(`diag: delete hid nothing; ${describeDom(root)}`)
           }
@@ -577,9 +578,9 @@ window.__ModuleLoader__.load({
           applyPersisted(sid, nodes, rootRef, (message) => { setError(message); setDiag(message) })
           const root = rootRef.current
           if (root !== null) {
-            const boundary = findNextQuestionElement(root, nextQuestionText(nodes, target.messageId))
+            const boundary = findNextTriggerRow(root)
             const hidden = hideRange(root, boundary, composerElement())
-            setDiag(`删除目标=${target.messageId} 边界=${boundary === null ? '无' : boundary.tagName} 隐藏=${hidden.length}项`)
+            setDiag(`删除目标=${target.messageId} 边界=${boundary === null ? '无(最后一条)' : boundary.tagName} 隐藏=${hidden.length}项`)
           }
         }
       }
@@ -675,7 +676,8 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
           name: 'conversation.chat.user.before',
           locale: NS,
-          select: (owner) => (owner !== null && typeof owner === 'object' && owner.kind === 'user') ? {} : null,
+          select: (owner) => (owner !== null && typeof owner === 'object'
+            && (owner.kind === 'user' || owner.kind === 'steering')) ? {} : null,
           inject: (sessionId) => ({
             edit: async (messageId, text) => {
               const result = await ctx.remote.commands.execute(sessionId, `/edituser ${messageId} ${toBase64(text)}`, [])
