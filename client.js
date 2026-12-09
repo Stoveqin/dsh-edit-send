@@ -1,12 +1,15 @@
 /**
- * Client half of the edit-send bundle: an Edit / Delete actions row beside
- * every sent user message. Editing opens an inline textarea; deleting asks for
- * a second click. Both operations run the Host `/edituser` and `/deluser`
- * commands through the Remote command namespace, so the UI and the agent tool
- * share one Host operation.
+ * Client half of the edit-send bundle: a small trigger beside every sent
+ * user message. One click reveals Edit / Delete options: editing opens an
+ * inline textarea and, on save, rewrites the message and submits the
+ * corrected text as a new turn so the model answers again; deleting asks
+ * for a second click and removes the question together with its answer.
+ * Both operations run the Host `/edituser` and `/deluser` commands through
+ * the Remote command and session namespaces, so the UI, the commands, and
+ * the agent tool share one Host operation.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-edit-send',
+  id: 'dsh-edit-send',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -16,32 +19,34 @@ window.__ModuleLoader__.load({
     const NS = 'editSend'
 
     const zh = {
+      trigger: '编辑 ▾',
       edit: '编辑',
       delete: '删除',
-      save: '保存',
+      save: '保存并重新回答',
       cancel: '取消',
-      confirmDelete: '确认删除',
+      confirmDelete: '确认删除问答',
       statusEdited: '已编辑',
       statusDeleted: '已删除',
       editFailed: '编辑失败',
       deleteFailed: '删除失败',
       placeholder: '输入修改后的内容…',
-      deletedPlaceholder: '此消息已删除（模型历史中已移除）',
+      deletedPlaceholder: '此问答已删除（模型历史中已移除）',
       editedPlaceholder: '此消息已编辑，模型看到的是修改后的内容',
     }
 
     const en = {
+      trigger: 'Edit ▾',
       edit: 'Edit',
       delete: 'Delete',
-      save: 'Save',
+      save: 'Save and re-answer',
       cancel: 'Cancel',
-      confirmDelete: 'Confirm delete',
+      confirmDelete: 'Confirm delete Q&A',
       statusEdited: 'Edited',
       statusDeleted: 'Deleted',
       editFailed: 'Edit failed',
       deleteFailed: 'Delete failed',
       placeholder: 'Enter the replacement text…',
-      deletedPlaceholder: 'This message was deleted (removed from model history)',
+      deletedPlaceholder: 'This Q&A was deleted (removed from model history)',
       editedPlaceholder: 'This message was edited; the model sees the corrected text',
     }
 
@@ -53,10 +58,9 @@ window.__ModuleLoader__.load({
       return btoa(binary)
     }
 
-    /** Whether an event is an append-origin user message a human sent. */
-    function isAppendUserMessage(event) {
+    /** Whether an event is a user-sent user message a human sent. */
+    function isUserMessage(event) {
       return event.type === 'user/message'
-        && event.surfaceOp === 'append'
         && event.data !== null
         && typeof event.data === 'object'
         && event.data.source !== null
@@ -64,7 +68,7 @@ window.__ModuleLoader__.load({
         && event.data.source.kind === 'user'
     }
 
-    /** Chat business definition: one actions row per sent user message. */
+    /** Chat business definition: one trigger row per sent user message. */
     const nodeDefinition = {
       kind: 'user-message-actions',
       target: 'chat',
@@ -154,20 +158,20 @@ window.__ModuleLoader__.load({
       boxSizing: 'border-box',
     }
 
-    /** One Edit / Delete row beside a sent user message. */
+    /** One trigger row beside a sent user message. */
     function UserMessageActions(props) {
       const node = props.node
       const t = props.t
       const edit = props.edit
       const remove = props.remove
-      const [mode, setMode] = useState('idle')
+      const [mode, setMode] = useState('collapsed')
       const [draft, setDraft] = useState(node.data.text)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
 
       React.useEffect(() => {
         setDraft(node.data.text)
-        setMode('idle')
+        setMode('collapsed')
         setError(null)
       }, [node.data.seq, node.data.status])
 
@@ -191,6 +195,13 @@ window.__ModuleLoader__.load({
 
       const status = node.data.status
 
+      if (status === 'deleted') {
+        return h('div', {
+          style: { ...rowStyle, opacity: 0.55 },
+          'data-edit-send': 'deleted',
+        }, h('span', null, t('deletedPlaceholder')))
+      }
+
       if (mode === 'editing') {
         return h('div', { style: rowStyle }, [
           h('textarea', {
@@ -199,43 +210,37 @@ window.__ModuleLoader__.load({
             placeholder: t('placeholder'),
             onChange: (event) => { setDraft(event.target.value) },
           }),
-          h('div', { style: { display: 'flex', gap: 8 } }, [
-          h('button', {
-            type: 'button',
-            style: buttonStyle(false),
-            disabled: busy,
-            onClick: () => { void runEdit() },
-          }, t('save')),
-          h('button', {
-            type: 'button',
-            style: buttonStyle(false),
-            disabled: busy,
-            onClick: () => { setMode('idle') },
-          }, t('cancel')),
-        ]),
-        error === null ? null : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } }, [
+            h('button', {
+              type: 'button',
+              style: buttonStyle(false),
+              disabled: busy,
+              onClick: () => { void runEdit() },
+            }, t('save')),
+            h('button', {
+              type: 'button',
+              style: buttonStyle(false),
+              disabled: busy,
+              onClick: () => { setMode('collapsed') },
+            }, t('cancel')),
+            noted === null ? null : h('span', { style: { opacity: 0.7 } }, noted),
+            error === null ? null : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
+          ]),
         ])
-      }
-
-      if (status === 'deleted') {
-        return h('div', {
-          style: { ...rowStyle, opacity: 0.55 },
-          'data-edit-send': 'deleted',
-        }, h('span', null, t('deletedPlaceholder')))
       }
 
       const children = []
       if (status === 'edited') {
         children.push(h('span', { style: { flex: '0 0 auto', opacity: 0.7 } }, t('editedPlaceholder')))
       }
-      children.push(h('button', {
-        type: 'button',
-        style: buttonStyle(false),
-        disabled: busy,
-        onClick: () => { setDraft(node.data.text); setMode('editing') },
-      }, t('edit')))
-      if (mode === 'confirm-delete') {
+      if (mode === 'expanded') {
         children.push(
+          h('button', {
+            type: 'button',
+            style: buttonStyle(false),
+            disabled: busy,
+            onClick: () => { setDraft(node.data.text); setMode('editing') },
+          }, t('edit')),
           h('button', {
             type: 'button',
             style: buttonStyle(true),
@@ -246,21 +251,21 @@ window.__ModuleLoader__.load({
             type: 'button',
             style: buttonStyle(false),
             disabled: busy,
-            onClick: () => { setMode('idle') },
+            onClick: () => { setMode('collapsed') },
           }, t('cancel')),
         )
-      } else if (status === 'sent') {
+      } else {
         children.push(h('button', {
           type: 'button',
-          style: buttonStyle(true),
+          style: buttonStyle(false),
           disabled: busy,
-          onClick: () => { setMode('confirm-delete') },
-        }, t('delete')))
+          onClick: () => { setMode('expanded') },
+        }, t('trigger')))
       }
       if (error !== null) {
         children.push(h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error))
       }
-      return h('div', { style: rowStyle, 'data-edit-send': status }, children)
+      return h('div', { style: rowStyle, 'data-edit-send': `${status}/${mode}` }, children)
     }
 
     return {

@@ -3,14 +3,18 @@
  *
  * Sent user messages are durable `user/message` events on the Session surface.
  * Editing and deleting them appends a surface replacement over the original
- * node: an edit rewrites the model-visible text, a deletion replaces the node
- * with an empty synthetic context message, so the derivation drops the
- * message from model history while the append-only log keeps the original.
+ * node: an edit rewrites the model-visible text and then submits the corrected
+ * text as a new turn so the model answers it again; a deletion replaces the
+ * question plus its whole reply chain with an empty synthetic context message,
+ * so the exchange disappears from model history while the append-only log
+ * keeps the original.
  *
  * One operation serves three callers: the `/edituser` and `/deluser` slash
  * commands (typed in the composer or dispatched by the plugin UI) and the
  * `edit_message` agent tool.
  */
+import { randomUUID } from 'node:crypto'
+
 export const name = 'edit-send'
 
 /** Services the Host half reads: the tool registry and the command registry. */
@@ -99,28 +103,42 @@ function editUserMessage(agent, messageId, text) {
 }
 
 /**
- * Outcome shared by every caller of the delete operation. With
- * `includeReply`, the replacement range extends over the whole reply chain
- * (the answer and any tool results in between), so the question and the
- * answer disappear from model history together.
+ * Outcome shared by every caller of the delete operation: the replacement
+ * range extends over the whole reply chain (the answer and any tool results
+ * in between), so the question and the answer disappear from model history
+ * together, up to the next human-sent question.
  */
-function deleteUserMessage(agent, messageId, includeReply = false) {
+function deleteUserMessage(agent, messageId) {
   const session = agent.session
   const anchor = findUserMessage(session, messageId)
   if (anchor === undefined) {
     return { ok: false, error: `No sent user message with id ${messageId}` }
   }
   const originalSeq = anchorSeqOf(anchor)
-  const endSeq = includeReply ? replyChainEnd(session, anchor) : anchor.seq
+  const endSeq = replyChainEnd(session, anchor)
   replaceUserMessage(session, anchor, endSeq, [], { deleted: true, originalSeq })
   return { ok: true, originalSeq }
+}
+
+/** Submit the edited text as a new turn so the model answers it again. */
+function reanswer(agent, text) {
+  try {
+    agent.followup({
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    })
+  } catch {
+    // A disposed agent cannot start the follow-up; the edit itself stands.
+  }
 }
 
 /** Validate one command argument pair. */
 function parseTarget(rawInput, action) {
   const parts = rawInput.split(/[ \t]+/).filter(part => part.length > 0)
   const messageId = parts[0]
-  const usage = `usage: /${action} <messageId>${action === 'edituser' ? ' <base64 text>' : ' [withReply]'}`
+  const usage = `usage: /${action} <messageId>${action === 'edituser' ? ' <base64 text>' : ''}`
   if (messageId === undefined || messageId.length > MAX_MESSAGE_ID_LENGTH) return { error: usage }
   if (action === 'edituser') {
     if (parts.length < 2) return { error: 'usage: /edituser <messageId> <base64 text>' }
@@ -131,22 +149,22 @@ function parseTarget(rawInput, action) {
     }
     return { messageId, text }
   }
-  const includeReply = parts.length > 1 && parts[1] === 'withReply'
-  return { messageId, includeReply }
+  return { messageId }
 }
 
 /** Apply one parsed command against the invoking agent's session. */
 function applyCommand(invocation, action, rawInput) {
   const parsed = parseTarget(rawInput, action)
   if (parsed.error !== undefined) return { kind: 'error', text: parsed.error }
-  const result = action === 'edituser'
-    ? editUserMessage(invocation.agent, parsed.messageId, parsed.text)
-    : deleteUserMessage(invocation.agent, parsed.messageId, parsed.includeReply)
+  if (action === 'edituser') {
+    const result = editUserMessage(invocation.agent, parsed.messageId, parsed.text)
+    if (!result.ok) return { kind: 'error', text: result.error }
+    reanswer(invocation.agent, parsed.text)
+    return { kind: 'success', text: `Sent message ${parsed.messageId} was edited; a new answer follows (original seq ${result.originalSeq}).` }
+  }
+  const result = deleteUserMessage(invocation.agent, parsed.messageId)
   if (!result.ok) return { kind: 'error', text: result.error }
-  const scope = parsed.includeReply ? ' (question and reply)' : ''
-  return { kind: 'success', text: action === 'edituser'
-    ? `Sent message ${parsed.messageId} was edited (original seq ${result.originalSeq}).`
-    : `Sent message ${parsed.messageId} was deleted${scope} (original seq ${result.originalSeq}).` }
+  return { kind: 'success', text: `Sent message ${parsed.messageId} and its answer were deleted (original seq ${result.originalSeq}).` }
 }
 
 /**
@@ -156,24 +174,21 @@ function applyCommand(invocation, action, rawInput) {
 export function apply(ctx) {
   ctx.effect(() => ctx.commands.register({
     name: 'edituser',
-    description: 'Edit an already-sent user message: /edituser <messageId> <base64 text>.',
+    description: 'Edit an already-sent user message and re-answer it: /edituser <messageId> <base64 text>.',
     handler: (invocation) => applyCommand(invocation, 'edituser', invocation.rawInput),
   }), 'edit-send: /edituser command')
 
   ctx.effect(() => ctx.commands.register({
     name: 'deluser',
-    description: 'Delete an already-sent user message: /deluser <messageId> [withReply]. '
-      + 'withReply also removes the AI answer that followed from model history.',
+    description: 'Delete an already-sent user message together with its answer: /deluser <messageId>.',
     handler: (invocation) => applyCommand(invocation, 'deluser', invocation.rawInput),
   }), 'edit-send: /deluser command')
 
   ctx.effect(() => ctx.tools.register({
     name: 'edit_message',
     description: 'Edit or delete an already-sent user message in this Session. '
-      + 'Use action "edit" with the replacement text to rewrite what the model sees for that message, '
-      + 'or action "delete" to remove it from model history entirely. '
-      + 'With action "delete" and includeReply true, the replacement range also covers the AI answer that followed, '
-      + 'so the question and the answer disappear from model history together. '
+      + 'Use action "edit" with the replacement text to rewrite what the model sees for that message, then submit it as a new turn so the model answers it again. '
+      + 'Use action "delete" to remove the question and its whole answer from model history together. '
       + 'The original messages stay in the append-only log; only the model-visible surface changes. '
       + 'Find the messageId of a sent user message with session_event_read or session_event_search.',
     parameters: {
@@ -181,7 +196,7 @@ export function apply(ctx) {
         type: 'string',
         required: true,
         enum: ['edit', 'delete'],
-        description: 'What to do: "edit" rewrites the message text, "delete" removes it from model history.',
+        description: 'What to do: "edit" rewrites the message text and re-answers it, "delete" removes the question and its answer from model history.',
       },
       messageId: {
         type: 'string',
@@ -191,12 +206,7 @@ export function apply(ctx) {
       text: {
         type: 'string',
         required: false,
-        description: 'Replacement text for action "edit"; required and non-blank there, ignored for "delete".',
-      },
-      includeReply: {
-        type: 'boolean',
-        required: false,
-        description: 'For action "delete": also remove the AI answer that followed this question from model history.',
+        description: 'Replacement text for action "edit"; required and non-blank there, ignored for "delete". For "delete", the question and the answer that followed are removed together.',
       },
     },
     output: {
@@ -243,8 +253,7 @@ export function apply(ctx) {
           ? { ok: true, action, messageId, originalSeq: result.originalSeq }
           : { ok: false, action, messageId, error: result.error }
       }
-      const includeReply = argsObject.includeReply === true
-      const result = deleteUserMessage(exec.agent, messageId, includeReply)
+      const result = deleteUserMessage(exec.agent, messageId)
       return result.ok
         ? { ok: true, action, messageId, originalSeq: result.originalSeq }
         : { ok: false, action, messageId, error: result.error }

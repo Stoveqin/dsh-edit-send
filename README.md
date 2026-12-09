@@ -4,7 +4,9 @@
 
 **编辑或删除已发送的用户消息**（DeepSeek Harness / DSH 插件）。
 
-每条已发送的用户消息下方会出现「编辑 / 删除」操作行：编辑可改写内容，删除需二次确认；删除后显示置灰占位条。编辑与删除都通过 Session 表面替换改写**模型可见的历史**，后续轮次中模型看到的就是修正后的对话；原始事件完整保留在只追加日志中。
+每条已发送的消息旁有一个「编辑 ▾」触发条，**点击后展开「编辑 / 删除」选项**：编辑可改写内容并自动重新发起回答；删除需二次确认，会把**问题和回答一起**从模型历史中移除。
+
+编辑与删除都通过 Session 表面替换改写**模型可见的历史**：编辑后模型基于修正后的内容重新回答；删除后该问答对从模型历史中消失。原始事件完整保留在只追加日志中。
 
 ## 安装
 
@@ -20,15 +22,17 @@ git+https://github.com/Stoveqin/dsh-edit-send.git
 
 ## 三种用法
 
-1. **界面按钮**：每条已发送消息旁的「编辑」「删除」。
-2. **斜杠命令**：`/edituser <messageId> <base64文本>` 编辑；`/deluser <messageId> withReply` 连同之后的 AI 回答一起从模型历史删除。
-3. **智能体工具** `edit_message`：`action: "edit"` + `text` 改写，`action: "delete"` + `includeReply: true` 连同回答删除。
+1. **界面**：点击消息旁的「编辑 ▾」→ 选择「编辑」（改完保存即重新回答）或「删除」（二次确认后连同回答一起删）。
+2. **斜杠命令**：`/edituser <messageId> <base64文本>` 编辑并重新回答；`/deluser <messageId>` 连同回答一起删除。
+3. **智能体工具** `edit_message`：`action: "edit"` + `text` 改写并重新回答；`action: "delete"` 把问题和回答一起从模型历史删除。
 
 ## 行为说明
 
-- 删除（`withReply`）会把「问题 + 之后的整条回答（含中间工具结果）」从模型历史中移除，直到下一条你发送的问题为止。
+- 删除会把「问题 + 之后的整条回答（含中间工具结果）」从模型历史中移除，直到下一条你发送的问题为止。
+- 编辑保存后，修正文本会作为新一轮提交，模型重新回答。
 - Chat 界面按原始日志渲染：被删内容在屏幕上仍可见（问题行带「已删除」占位条），即「对模型隐藏」而非「对眼睛隐藏」。
 - 编辑过的消息可再次编辑；原始日志可用 session_event_* 工具找回。
+- 删除**整个会话**（对话文件本身）不属于本插件范围：本 profile 已安装 `dsh-session-trash`（回收站，3 天可恢复）处理整会话删除。
 
 ## 卸载
 
@@ -40,7 +44,9 @@ Plugins 页移除，或在会话里让智能体执行 `plugin_manager remove_bun
 
 **Edit or delete already-sent user messages** in DeepSeek Harness (DSH).
 
-Every sent user message gets an Edit / Delete actions row: editing rewrites the text, deleting asks for a second click; deleted messages show a gray placeholder. Edits and deletions rewrite the **model-visible history** through Session surface replacement, so later turns see the corrected conversation; the original events stay in the append-only log.
+Beside every sent message there is an "Edit ▾" trigger; **clicking it reveals Edit / Delete options**: editing rewrites the text and automatically submits a new turn so the model answers again; deleting asks for a second click and removes the **question and its answer together** from model history.
+
+Edits and deletions rewrite the **model-visible history** through Session surface replacement; the original events stay in the append-only log.
 
 ### Install
 
@@ -56,12 +62,14 @@ Requires a recent DSH (needs `ctx.commands`, `ctx.tools.register`, and session s
 
 ### Three entry points
 
-1. **UI buttons** beside each sent message.
-2. **Slash commands**: `/edituser <messageId> <base64 text>`; `/deluser <messageId> withReply` also removes the AI answer from model history.
-3. **`edit_message` agent tool**: `action: "edit"` + `text`, or `action: "delete"` + `includeReply: true`.
+1. **UI**: click the "Edit ▾" trigger beside a message → choose Edit (save to re-answer) or Delete (confirm to remove the Q&A together).
+2. **Slash commands**: `/edituser <messageId> <base64 text>` edits and re-answers; `/deluser <messageId>` deletes the question together with its answer.
+3. **`edit_message` agent tool**: `action: "edit"` + `text` rewrites and re-answers; `action: "delete"` removes the question and the answer together.
 
 ### Behavior notes
 
-- Deleting with reply removes the question plus the whole reply chain (including intermediate tool results) from model history, up to the next human-sent question.
+- Deleting removes the question plus the whole reply chain (including intermediate tool results) from model history, up to the next human-sent question.
+- After saving an edit, the corrected text is submitted as a new turn and the model answers again.
 - Chat renders the raw log, so deleted content stays visible on screen (with a deleted placeholder) — this hides it from the model, not from the eye.
 - Edited messages can be edited again; originals remain recoverable via session_event_* tools.
+- Deleting an **entire session** (the session file itself) is out of scope for this plugin; the `dsh-session-trash` plugin (recycle bin, 3-day restore) handles whole-session deletion.
