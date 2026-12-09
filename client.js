@@ -236,11 +236,11 @@ window.__ModuleLoader__.load({
     /** The row that carries the re-answer request (the edit-continuation injection). */
     function findReanswerMarker(root) {
       let el = root
-      for (let level = 0; level < 6; level += 1) {
+      for (let level = 0; level < 10; level += 1) {
         if (el === null) return null
         const candidates = el.querySelectorAll ? Array.prototype.slice.call(el.querySelectorAll('*')) : []
         for (const candidate of candidates) {
-          if (candidate !== root && (candidate.textContent || '').includes('The question above was edited')) {
+          if (candidate !== root && (candidate.textContent || '').includes('please answer the corrected version')) {
             return candidate
           }
         }
@@ -250,29 +250,40 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Hide the stale exchanges below an edit, keeping the re-answer visible:
-     * everything between the corrected text and the re-answer trigger row is
-     * hidden; from the trigger row down (the model's new answer) survives.
+     * Hide the stale exchanges below an edit, keeping the re-answer visible.
+     * Retries until the re-answer trigger row appears (it may render after the
+     * restore); if it never appears, hides nothing so the re-answer can never
+     * be lost.
      */
-    function applyEditScreen(root, inserted) {
-      const marker = findReanswerMarker(root)
-      if (marker !== null) {
-        const hide = []
-        let el = inserted
-        let levels = 0
-        while (el !== null && el.parentElement !== null && levels < 8) {
-          levels += 1
-          let sib = el.nextElementSibling
-          while (sib !== null) {
-            if (sib === marker || sib.contains(marker)) return hide
-            hide.push(sib)
-            sib = sib.nextElementSibling
+    function scheduleEditScreen(root, inserted) {
+      const delays = [0, 600, 1500, 3000, 5000]
+      let index = 0
+      function attempt() {
+        const marker = findReanswerMarker(root)
+        if (marker !== null) {
+          const hide = []
+          let el = inserted
+          let levels = 0
+          while (el !== null && el.parentElement !== null && levels < 8) {
+            levels += 1
+            let sib = el.nextElementSibling
+            while (sib !== null) {
+              if (sib === marker || sib.contains(marker)) return hideFor(inserted, hide)
+              hide.push(sib)
+              sib = sib.nextElementSibling
+            }
+            el = el.parentElement
           }
-          el = el.parentElement
+          hideFor(inserted, hide)
+          return
         }
-        return hide
+        index += 1
+        if (index < delays.length) window.setTimeout(attempt, delays[index])
       }
-      return hideBelow(inserted, true)
+      function hideFor(inserted, hide) {
+        hide.forEach(el => { el.style.display = 'none' })
+      }
+      attempt()
     }
 
     /** Insert the corrected text where the original question was. */
@@ -342,7 +353,7 @@ window.__ModuleLoader__.load({
         } else if (entry.status === 'edited') {
           setStatus('edited')
           const inserted = showReplacementText(root, entry.text || '')
-          applyEditScreen(root, inserted).forEach(el => { el.style.display = 'none' })
+          scheduleEditScreen(root, inserted)
         }
         return undefined
       }, [nodesReady, nodes])
@@ -388,11 +399,7 @@ window.__ModuleLoader__.load({
           const inserted = showReplacementText(root, draft)
           // The edit removes every exchange below, but the re-answer trigger
           // row (created by the follow-up) and the new answer below it survive.
-          applyEditScreen(root, inserted).forEach(el => { el.style.display = 'none' })
-          // The trigger row may still be rendering; re-apply once it appears.
-          window.setTimeout(() => {
-            applyEditScreen(root, inserted).forEach(el => { el.style.display = 'none' })
-          }, 1200)
+          scheduleEditScreen(root, inserted)
         }
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
