@@ -188,32 +188,20 @@ window.__ModuleLoader__.load({
       return []
     }
 
-    /** The element that directly contains the whole Chat flow (bubbles as children). */
-    function flowContainerOf(root) {
-      let el = root
-      for (let level = 0; level < 8; level += 1) {
-        if (el === null || el.parentElement === null) return null
-        const parent = el.parentElement
-        if (parent.nextElementSibling === null
-          && parent.parentElement !== null && parent.parentElement.nextElementSibling === null) {
-          return parent
+    /** Hide every rendered element below `start` until the next user message (which owns its own trigger row). */
+    function hideUntilNextUserRow(start) {
+      const hide = []
+      let el = start
+      while (el !== null && el.parentElement !== null) {
+        let sib = el.nextElementSibling
+        while (sib !== null) {
+          if (sib.querySelector('[data-edit-send]')) return hide
+          hide.push(sib)
+          sib = sib.nextElementSibling
         }
-        el = parent
+        el = el.parentElement
       }
-      return null
-    }
-
-    /** Hide every bubble below this one until the next user bubble (which owns another row). */
-    function hideExchange(root) {
-      const flow = flowContainerOf(root)
-      if (flow === null) return
-      const children = Array.prototype.slice.call(flow.children)
-      const myIndex = children.findIndex(el => el.contains(root))
-      if (myIndex === -1) return
-      for (let i = myIndex + 1; i < children.length; i += 1) {
-        if (children[i].querySelector('[data-edit-send]')) break
-        children[i].style.display = 'none'
-      }
+      return hide
     }
 
     /** Insert the corrected text where the original question was. */
@@ -225,6 +213,7 @@ window.__ModuleLoader__.load({
       div.style.wordBreak = 'break-word'
       div.textContent = text
       root.insertAdjacentElement('afterend', div)
+      return div
     }
 
     /** One Edit trigger row inside a sent user message bubble. */
@@ -281,8 +270,8 @@ window.__ModuleLoader__.load({
         setMode('collapsed')
         const root = rootRef.current
         if (root !== null) {
-          showReplacementText(root, draft)
-          hideExchange(root)
+          const inserted = showReplacementText(root, draft)
+          hideUntilNextUserRow(inserted).forEach(el => { el.style.display = 'none' })
         }
       }
 
@@ -311,8 +300,7 @@ window.__ModuleLoader__.load({
         setMode('collapsed')
         const root = rootRef.current
         if (root !== null) {
-          followingTextElements(root).forEach(el => { el.style.display = 'none' })
-          hideExchange(root)
+          hideUntilNextUserRow(root).forEach(el => { el.style.display = 'none' })
         }
       }
 
