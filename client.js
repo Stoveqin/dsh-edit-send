@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       trigger: '编辑 ▾',
+      deleteOnly: '删除 ▾',
       edit: '编辑',
       delete: '删除',
       save: '保存并重新回答',
@@ -39,6 +40,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       trigger: 'Edit ▾',
+      deleteOnly: 'Delete ▾',
       edit: 'Edit',
       delete: 'Delete',
       save: 'Save and re-answer',
@@ -377,9 +379,10 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Hide the stale exchanges below an edit and move the re-answer turn right
-     * after the edited question. The re-answer is located from the Chat
-     * snapshot (its text), so no rendered marker is required.
+     * Hide the stale content below an edit, keeping the new answer visible.
+     * The edited question is always the latest one, so the new answer renders
+     * right below it naturally — no moving needed. The boundary is the new
+     * answer itself (located from the snapshot text).
      */
     function scheduleEditScreen(row, inserted, nodes, onFail) {
       const delays = [0, 600, 1500, 3000, 5000, 8000]
@@ -395,10 +398,24 @@ window.__ModuleLoader__.load({
           }
           return
         }
-        hideRange(inserted, findNextTriggerRow(inserted), composerElement())
-        moveAnswerAfter(row, answerEl, inserted)
+        hideRange(inserted, answerEl, composerElement())
       }
       attempt()
+    }
+
+    /** Whether another trigger row follows `el` in document order (not last). */
+    function isLastRow(el) {
+      if (el === null) return true
+      const rows = Array.prototype.slice.call(document.querySelectorAll('[data-edit-send]'))
+      for (const row of rows) {
+        if (row === el) continue
+        try {
+          if (!!(el.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)) return false
+        } catch {
+          return false
+        }
+      }
+      return true
     }
 
     /** The text of the next user node after `messageId` (the delete boundary). */
@@ -440,7 +457,7 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    /** Insert the corrected text where the original question was. */
+    /** Insert the corrected text where the original question was, hiding the original text. */
     function showReplacementText(root, text) {
       const div = document.createElement('div')
       div.setAttribute('data-edit-send-replacement', '')
@@ -450,6 +467,12 @@ window.__ModuleLoader__.load({
       div.style.wordBreak = 'break-word'
       div.textContent = text
       root.insertAdjacentElement('afterend', div)
+      // Only the edited question shows: hide the original question text.
+      let el = div.nextElementSibling
+      while (el !== null) {
+          if ((el.textContent || '').trim() !== '') { el.style.display = 'none'; break }
+          el = el.nextElementSibling
+        }
       return div
     }
 
@@ -540,10 +563,16 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
       const [diag, setDiag] = useState('')
+      const [isLast, setIsLast] = useState(true)
       const rootRef = useRef(null)
       const committedRef = useRef(false)
       const appliedRef = useRef(false)
       const [nodesReady, setNodesReady] = useState(false)
+
+      // Only the latest question is editable; earlier questions get no row.
+      React.useEffect(() => {
+        setIsLast(isLastRow(rootRef.current))
+      }, [nodes])
 
       // Retry the restore once the Chat window has loaded its nodes.
       React.useEffect(() => {
@@ -591,7 +620,7 @@ window.__ModuleLoader__.load({
       }, [mode])
 
       async function runEdit() {
-        if (edit === undefined) {
+        if (!isLast || edit === undefined) {
           setError(t('editFailed'))
           return
         }
@@ -701,8 +730,9 @@ window.__ModuleLoader__.load({
         children.push(h('span', { style: { flex: '0 0 auto', opacity: 0.7 } }, t('editedPlaceholder')))
       }
       if (mode === 'expanded') {
-        children.push(
-          h('button', {
+        // Only the latest question offers editing; every question offers delete.
+        if (isLast) {
+          children.push(h('button', {
             type: 'button',
             style: buttonStyle(false),
             disabled: busy,
@@ -711,7 +741,9 @@ window.__ModuleLoader__.load({
               if (target.diagnostic === undefined) setDraft(target.text)
               setMode('editing')
             },
-          }, t('edit')),
+          }, t('edit')))
+        }
+        children.push(
           h('button', {
             type: 'button',
             style: buttonStyle(true),
@@ -731,7 +763,7 @@ window.__ModuleLoader__.load({
           style: buttonStyle(false),
           disabled: busy,
           onClick: () => { setMode('expanded') },
-        }, t('trigger')))
+        }, isLast ? t('trigger') : t('deleteOnly')))
       }
       if (error !== null) {
         children.push(h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error))

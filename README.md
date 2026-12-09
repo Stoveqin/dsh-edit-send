@@ -29,8 +29,8 @@ git+https://github.com/Stoveqin/dsh-edit-send.git
 ## 行为说明
 
 - 删除会把「问题 + 之后的整条回答（含中间工具结果）」从模型历史中移除，直到下一条你发送的问题为止。
-- 编辑保存后，问题连同其下方**所有**问答被一起覆盖（之后的内容全部清掉）：屏幕上问题文字直接变成新内容、下方旧对话全部消失，模型随即基于修正后的问题重新回答；重新回答以上下文行形式提交，不会另起一条用户消息，且这条新回答在重启后依然可见。
-- 删除确认后，屏幕上问题与回答一起隐藏（模型历史同步移除），输入框不受影响。
+- 编辑只对**最新一条问题**开放（更早的问题只有删除选项）。编辑后：问题原地更新并带「已编辑」标识，它下方的所有问答被清掉，新的回答直接渲染在问题下面（天然的顺序，不需要搬移）。
+- 删除可作用于任意问题：问题连同它对应的回答一起从模型历史移除（屏幕同步隐藏），输入框不受影响。
 - 屏幕修改会保存在浏览器本地：关掉 DSH 再打开，修改后的界面会自动恢复（模型历史本身就是持久化的）。
 - Chat 界面按原始日志渲染：被删内容在屏幕上仍可见（问题行带「已删除」占位条），即「对模型隐藏」而非「对眼睛隐藏」。
 - 编辑过的消息可再次编辑；原始日志可用 session_event_* 工具找回。
@@ -71,8 +71,8 @@ Requires a recent DSH (needs `ctx.commands`, `ctx.tools.register`, and session s
 ### Behavior notes
 
 - Deleting removes the question plus the whole reply chain (including intermediate tool results) from model history, up to the next human-sent question.
-- After saving an edit, the question together with **every exchange below it** is overwritten in place: on screen the question text becomes the new content and everything below disappears, then the model re-answers the corrected question as an injected context row (no new user bubble); that new answer stays visible across restarts.
-- After confirming a delete, the question and the answer disappear from the screen too (the model history is cleaned by the Host); the composer stays usable.
+- Editing is open on the **latest question only** (earlier questions offer delete only). After an edit: the question updates in place with an "edited" label, every exchange below is cleared, and the new answer renders right below the question (natural order, no moving).
+- Deleting works on any question: the question and its answer are removed from model history (hidden on screen too); the composer stays usable.
 - Screen modifications persist in browser local storage: after closing and reopening DSH, the modified view is restored automatically (the model history itself is durable).
 - Chat renders the raw log, so deleted content stays visible on screen (with a deleted placeholder) — this hides it from the model, not from the eye.
 - Edited messages can be edited again; originals remain recoverable via session_event_* tools.
