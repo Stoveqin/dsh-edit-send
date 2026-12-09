@@ -368,6 +368,7 @@ window.__ModuleLoader__.load({
     /** Insert the corrected text where the original question was. */
     function showReplacementText(root, text) {
       const div = document.createElement('div')
+      div.setAttribute('data-edit-send-replacement', '')
       div.style.fontSize = '13px'
       div.style.lineHeight = '1.6'
       div.style.color = 'var(--dsw-alias-label-primary)'
@@ -375,6 +376,66 @@ window.__ModuleLoader__.load({
       div.textContent = text
       root.insertAdjacentElement('afterend', div)
       return div
+    }
+
+    /**
+     * Reapply the persisted screen state for one message. React re-renders
+     * wipe DOM surgery, so this runs after every re-render (via the observer)
+     * and right after an edit/delete succeeds. Idempotent by design.
+     */
+    function applyPersisted(sid, nodes, rootRef, onFail) {
+      const target = resolveTarget(nodes, rootRef)
+      if (target.diagnostic !== undefined) return
+      const state = loadState(sid)
+      const entry = state[target.messageId]
+      if (entry === undefined) return
+      const root = rootRef.current
+      if (root === null) return
+      if (entry.status === 'deleted') {
+        const visible = bubbleTextsFromDom(root)
+        if (visible.length > 0) {
+          const hidden = hideRange(root, findNextQuestionElement(root, nextQuestionText(nodes, target.messageId)))
+          if (hidden.length === 0 && onFail !== undefined) {
+            onFail(`diag: delete hid nothing; ${describeDom(root)}`)
+          }
+        }
+      } else if (entry.status === 'edited') {
+        const norm = (value) => value.replace(/\s+/g, ' ').trim()
+        const alreadyCorrect = bubbleTextsFromDom(root).some(text => norm(text) === norm(entry.text || ''))
+        if (!alreadyCorrect) {
+          let inserted = root.parentElement !== null
+            ? root.parentElement.querySelector('[data-edit-send-replacement]')
+            : null
+          if (inserted === null) inserted = showReplacementText(root, entry.text || '')
+          scheduleEditScreen(root, inserted, () => {
+            if (onFail !== undefined) onFail(`diag: edit marker not found; ${describeDom(root)}`)
+          })
+        }
+      }
+    }
+
+    /** The registered re-appliers, one per mounted row. */
+    const reappliers = new Set()
+    let observer = null
+    let observerTimer = null
+
+    /** Watch React re-renders and reapply every row's screen state. */
+    function ensureObserver() {
+      if (observer !== null) return
+      observer = new MutationObserver(() => {
+        if (observerTimer !== null) return
+        observerTimer = window.setTimeout(() => {
+          observerTimer = null
+          for (const apply of reappliers) {
+            try { apply() } catch (error) { /* ignore */ }
+          }
+        }, 250)
+      })
+      try {
+        observer.observe(document.body, { childList: true, subtree: true })
+      } catch (error) {
+        observer = null
+      }
     }
 
     /** One Edit trigger row inside a sent user message bubble. */
@@ -400,54 +461,31 @@ window.__ModuleLoader__.load({
         if (collectUserNodes(nodes).length > 0) setNodesReady(true)
       }, [nodes])
 
-      // Restore the persisted screen state on mount: after a restart the Chat
-      // re-renders from the raw log, so the modified view is reapplied here.
+      // Register this row's screen-state re-applier: React re-renders wipe
+      // DOM surgery, so the persisted state is reapplied after every
+      // re-render (observer) and right after a successful edit/delete.
       React.useEffect(() => {
         if (!nodesReady) return undefined
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid === null) return undefined
-        const target = resolveTarget(nodes, rootRef)
-        if (target.diagnostic !== undefined) return undefined
-        if (appliedRef.current) return undefined
-        appliedRef.current = true
-        const state = loadState(sid)
-        const entry = state[target.messageId]
         // Prune entries for messages that no longer exist in this window.
+        const state = loadState(sid)
         const live = {}
         for (const node of collectUserNodes(nodes)) {
           const data = node.data
-          if (data !== null && typeof data === 'object') live[String(data.messageId)] = true
+          if (data !== null && typeof data !== 'object') continue
+          live[String(data.messageId)] = true
         }
         const pruned = {}
         for (const key of Object.keys(state)) {
           if (live[key]) pruned[key] = state[key]
         }
         saveState(sid, pruned)
-        if (entry === undefined) return undefined
-        const root = rootRef.current
-        if (root === null) return undefined
-        if (entry.status === 'deleted') {
-          setStatus('deleted')
-          // Only hide when the raw log still shows the question: after a
-          // restart the derived view may already be correct; never touch a
-          // correct view (that is what used to eat the re-answer).
-          const visible = bubbleTextsFromDom(root)
-          if (visible.length > 0) {
-            hideRange(root, findNextQuestionElement(root, nextQuestionText(nodes, target.messageId)))
-          }
-        } else if (entry.status === 'edited') {
-          setStatus('edited')
-          const visible = bubbleTextsFromDom(root)
-          const norm = (value) => value.replace(/\s+/g, ' ').trim()
-          const alreadyCorrect = visible.some(text => norm(text) === norm(entry.text || ''))
-          if (!alreadyCorrect) {
-            const inserted = showReplacementText(root, entry.text || '')
-            scheduleEditScreen(root, inserted, () => {
-              setError(`diag: re-answer marker not found; ${describeDom(root)}`)
-            })
-          }
-        }
-        return undefined
+        const apply = () => applyPersisted(sid, nodes, rootRef, (message) => setError(message))
+        reappliers.add(apply)
+        ensureObserver()
+        apply()
+        return () => { reappliers.delete(apply) }
       }, [nodesReady, nodes])
 
       // Inline editing: while editing, the bubble's rendered text is hidden and the
@@ -481,28 +519,18 @@ window.__ModuleLoader__.load({
           setError(result.error || t('editFailed'))
           return
         }
-        // The screen follows the edit: verify the derived view first; only
-        // intervene when the bubble still shows the old text.
+        // The screen follows the edit: persist the state and reapply it now;
+        // the observer re-applies after every React re-render (the re-answer
+        // streaming would otherwise wipe the surgery).
         committedRef.current = true
         setStatus('edited')
         setMode('collapsed')
-        const root = rootRef.current
-        if (root !== null) {
-          const visible = bubbleTextsFromDom(root)
-          const norm = (value) => value.replace(/\s+/g, ' ').trim()
-          const alreadyCorrect = visible.some(text => norm(text) === norm(draft))
-          if (!alreadyCorrect) {
-            const inserted = showReplacementText(root, draft)
-            scheduleEditScreen(root, inserted, () => {
-              setError(`diag: re-answer marker not found; ${describeDom(root)}`)
-            })
-          }
-        }
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
           const state = loadState(sid)
           state[target.messageId] = { status: 'edited', text: draft }
           saveState(sid, state)
+          applyPersisted(sid, nodes, rootRef, (message) => setError(message))
         }
       }
 
@@ -524,26 +552,17 @@ window.__ModuleLoader__.load({
           setError(result.error || t('deleteFailed'))
           return
         }
-        // The screen follows the delete: the question text and the answer below
-        // disappear (the model history was already cleaned by the Host).
+        // The screen follows the delete: persist the state and reapply now;
+        // the observer keeps it applied across React re-renders.
         committedRef.current = true
         setStatus('deleted')
         setMode('collapsed')
-        const root = rootRef.current
-        if (root !== null) {
-          // Delete removes this question and its answer only; later questions
-          // survive, so the walk stops at the next question's element.
-          const boundary = findNextQuestionElement(root, nextQuestionText(nodes, target.messageId))
-          const hidden = hideRange(root, boundary)
-          if (hidden.length === 0) {
-            setError(`diag: nothing hidden; boundary=${boundary === null ? 'none' : '<' + boundary.tagName + '>'}; ${describeDom(root)}`)
-          }
-        }
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
           const state = loadState(sid)
           state[target.messageId] = { status: 'deleted' }
           saveState(sid, state)
+          applyPersisted(sid, nodes, rootRef, (message) => setError(message))
         }
       }
 
