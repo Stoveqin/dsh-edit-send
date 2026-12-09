@@ -232,18 +232,19 @@ window.__ModuleLoader__.load({
      * Hide every element after `start` that precedes `boundary` in document
      * order. Elements containing the boundary are skipped (their stale
      * descendants are hidden individually); the boundary subtree survives.
-     * Never hides the composer (an element with a textarea).
+     * Never hides the composer (an element with a textarea). Returns the
+     * hidden list (empty when the walk could not run).
      */
     function hideRange(start, boundary) {
       let walker = null
       try {
         walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
       } catch {
-        return
+        return []
       }
       let el = walker.currentNode
       while (el !== null && el !== start) el = walker.nextNode()
-      if (el === null) return
+      if (el === null) return []
       const hide = []
       let cur = walker.nextNode()
       while (cur !== null) {
@@ -259,6 +260,27 @@ window.__ModuleLoader__.load({
         cur = walker.nextNode()
       }
       hide.forEach(node => { node.style.display = 'none' })
+      return hide
+    }
+
+    /** Describe the DOM around `start` (parent chain + siblings) for diagnostics. */
+    function describeDom(start) {
+      const lines = []
+      let el = start
+      for (let level = 0; level < 4; level += 1) {
+        if (el === null) break
+        const parts = []
+        let sib = el.nextElementSibling
+        let n = 0
+        while (sib !== null && n < 5) {
+          parts.push(`<${sib.tagName}> "${(sib.textContent || '').trim().slice(0, 30)}"`)
+          sib = sib.nextElementSibling
+          n += 1
+        }
+        lines.push(`L${level + 1} <${el.tagName}> after: ${parts.join(' | ') || '(none)'}`)
+        el = el.parentElement
+      }
+      return lines.join(' ; ')
     }
 
     /** The row that carries the re-answer request (the edit-continuation injection). */
@@ -282,7 +304,7 @@ window.__ModuleLoader__.load({
      * Retries until the re-answer trigger row appears (it may render after the
      * restore). If the marker never appears, nothing is hidden.
      */
-    function scheduleEditScreen(root, inserted) {
+    function scheduleEditScreen(root, inserted, onFail) {
       const delays = [0, 600, 1500, 3000, 5000]
       let index = 0
       function attempt() {
@@ -291,10 +313,13 @@ window.__ModuleLoader__.load({
           if (index < delays.length - 1) {
             index += 1
             window.setTimeout(attempt, delays[index])
+          } else if (onFail !== undefined) {
+            onFail()
           }
           return
         }
-        hideRange(inserted, marker)
+        const hidden = hideRange(inserted, marker)
+        if (hidden.length === 0 && onFail !== undefined) onFail()
       }
       attempt()
     }
@@ -417,7 +442,9 @@ window.__ModuleLoader__.load({
           const alreadyCorrect = visible.some(text => norm(text) === norm(entry.text || ''))
           if (!alreadyCorrect) {
             const inserted = showReplacementText(root, entry.text || '')
-            scheduleEditScreen(root, inserted)
+            scheduleEditScreen(root, inserted, () => {
+              setError(`diag: re-answer marker not found; ${describeDom(root)}`)
+            })
           }
         }
         return undefined
@@ -466,7 +493,9 @@ window.__ModuleLoader__.load({
           const alreadyCorrect = visible.some(text => norm(text) === norm(draft))
           if (!alreadyCorrect) {
             const inserted = showReplacementText(root, draft)
-            scheduleEditScreen(root, inserted)
+            scheduleEditScreen(root, inserted, () => {
+              setError(`diag: re-answer marker not found; ${describeDom(root)}`)
+            })
           }
         }
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
@@ -503,8 +532,12 @@ window.__ModuleLoader__.load({
         const root = rootRef.current
         if (root !== null) {
           // Delete removes this question and its answer only; later questions
-          // survive, so the walk stops at their trigger rows (or the composer).
-          hideBelow(root, true).forEach(el => { el.style.display = 'none' })
+          // survive, so the walk stops at the next question's element.
+          const boundary = findNextQuestionElement(root, nextQuestionText(nodes, target.messageId))
+          const hidden = hideRange(root, boundary)
+          if (hidden.length === 0) {
+            setError(`diag: nothing hidden; boundary=${boundary === null ? 'none' : '<' + boundary.tagName + '>'}; ${describeDom(root)}`)
+          }
         }
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
