@@ -228,14 +228,26 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** The composer input element (bottom of the page); reference-based so the
+     * hiding walk can never lose it regardless of inner structure. */
+    function composerElement() {
+      try {
+        const all = document.querySelectorAll('textarea')
+        if (all.length > 0) return all[all.length - 1]
+        return document.querySelector('[contenteditable="true"]') || null
+      } catch {
+        return null
+      }
+    }
+
     /**
      * Hide every element after `start` that precedes `boundary` in document
      * order. Elements containing the boundary are skipped (their stale
      * descendants are hidden individually); the boundary subtree survives.
-     * Never hides the composer (an element with a textarea). Returns the
-     * hidden list (empty when the walk could not run).
+     * `noHide` (the composer) is an absolute stop: never hidden and never an
+     * ancestor of a hidden element. Returns the hidden list.
      */
-    function hideRange(start, boundary) {
+    function hideRange(start, boundary, noHide) {
       let walker = null
       try {
         walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
@@ -248,12 +260,13 @@ window.__ModuleLoader__.load({
       const hide = []
       let cur = walker.nextNode()
       while (cur !== null) {
+        if (noHide !== null && (cur === noHide || cur.contains(noHide))) break
         if (cur.querySelector('textarea')) break
         if (boundary !== null) {
           if (cur === boundary || cur.contains(boundary)) {
             cur = walker.nextNode()
-            continue
-          }
+          continue
+        }
           if (afterPosition(boundary, cur)) break
         }
         hide.push(cur)
@@ -318,7 +331,7 @@ window.__ModuleLoader__.load({
           }
           return
         }
-        const hidden = hideRange(inserted, marker)
+        const hidden = hideRange(inserted, marker, composerElement())
         if (hidden.length === 0 && onFail !== undefined) onFail()
       }
       attempt()
@@ -394,7 +407,7 @@ window.__ModuleLoader__.load({
       if (entry.status === 'deleted') {
         const visible = bubbleTextsFromDom(root)
         if (visible.length > 0) {
-          const hidden = hideRange(root, findNextQuestionElement(root, nextQuestionText(nodes, target.messageId)))
+          const hidden = hideRange(root, findNextQuestionElement(root, nextQuestionText(nodes, target.messageId)), composerElement())
           if (hidden.length === 0 && onFail !== undefined) {
             onFail(`diag: delete hid nothing; ${describeDom(root)}`)
           }
