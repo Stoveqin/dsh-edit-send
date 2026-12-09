@@ -56,15 +56,33 @@ window.__ModuleLoader__.load({
       return btoa(binary)
     }
 
-    /** Read the bubble text rendered after this row inside the same container. */
-    function bubbleTextFromDom(root) {
-      const container = root.parentElement
-      if (container === null) return ''
-      for (let el = root.nextElementSibling; el !== null; el = el.nextElementSibling) {
-        const text = (el.textContent || '').trim()
-        if (text !== '') return text
+    /** Read candidate texts rendered after this row, climbing ancestors (the chain outlet may wrap the component). */
+    function bubbleTextsFromDom(root) {
+      let el = root
+      for (let level = 0; level < 3; level += 1) {
+        if (el === null) return []
+        const texts = []
+        let sib = el.nextElementSibling
+        while (sib !== null && texts.length < 6) {
+          const text = (sib.textContent || '').trim()
+          if (text !== '') texts.push(text)
+          sib = sib.nextElementSibling
+        }
+        if (texts.length > 0) return texts
+        el = el.parentElement
       }
-      return ''
+      return []
+    }
+
+    /** Whether a node's text matches one of the DOM candidates. */
+    function textMatches(nodeText, candidate) {
+      if (nodeText === candidate) return true
+      const norm = (value) => value.replace(/\s+/g, ' ').trim()
+      const a = norm(nodeText)
+      const b = norm(candidate)
+      if (a === '' || b === '') return false
+      if (a === b) return true
+      return a.includes(b) || b.includes(a)
     }
 
     /** Collect user-kind nodes from the Chat node store (Map-like or plain). */
@@ -80,27 +98,22 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    /** Compare bubble text against a node's text; exact first, whitespace-normalized fallback. */
-    function textMatches(nodeText, bubbleText) {
-      if (nodeText === bubbleText) return true
-      const norm = (value) => value.replace(/\s+/g, ' ').trim()
-      return norm(nodeText) === norm(bubbleText) && norm(nodeText) !== ''
-    }
-
-    /** Find the Chat user node whose text matches the bubble; latest wins. */
-    function findUserNode(nodes, text) {
+    /** Find the Chat user node whose text matches one of the DOM candidates; latest wins. */
+    function findUserNode(nodes, texts) {
       let found = null
-      for (const node of collectUserNodes(nodes)) {
-        const data = node.data
-        if (data === null || typeof data !== 'object') continue
-        const nodeText = (data.content || [])
-          .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
-          .map(block => block.text)
-          .join('')
-        if (!textMatches(nodeText, text)) continue
-        const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
-        if (found === null || seq > found.seq) {
-          found = { messageId: String(data.messageId), text: nodeText, seq }
+      for (const text of texts) {
+        for (const node of collectUserNodes(nodes)) {
+          const data = node.data
+          if (data === null || typeof data !== 'object') continue
+          const nodeText = (data.content || [])
+            .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
+            .map(block => block.text)
+            .join('')
+          if (!textMatches(nodeText, text)) continue
+          const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
+          if (found === null || seq > found.seq) {
+            found = { messageId: String(data.messageId), text: nodeText, seq }
+          }
         }
       }
       return found
@@ -140,11 +153,35 @@ window.__ModuleLoader__.load({
       boxSizing: 'border-box',
     }
 
-    /** Resolve and return the message this row belongs to, or null. */
+    /** Resolve and return the message this row belongs to, or a diagnostic on failure. */
     function resolveTarget(nodes, rootRef) {
-      const text = bubbleTextFromDom(rootRef.current)
-      if (text === '') return null
-      return findUserNode(nodes, text)
+      const texts = bubbleTextsFromDom(rootRef.current)
+      if (texts.length === 0) {
+        return { diagnostic: `resolve-failed: no DOM text near the row (dom=${JSON.stringify(texts).slice(0, 80)})` }
+      }
+      const found = findUserNode(nodes, texts)
+      if (found === null) {
+        const nodeCount = collectUserNodes(nodes).length
+        return { diagnostic: `resolve-failed: dom text ${JSON.stringify(texts[0]).slice(0, 60)}… matched no user node (nodes=${nodeCount})` }
+      }
+      return found
+    }
+
+    /** The rendered text elements after this row, for inline editing. */
+    function followingTextElements(root) {
+      let el = root
+      for (let level = 0; level < 3; level += 1) {
+        if (el === null) return []
+        const elements = []
+        let sib = el.nextElementSibling
+        while (sib !== null) {
+          if ((sib.textContent || '').trim() !== '') elements.push(sib)
+          sib = sib.nextElementSibling
+        }
+        if (elements.length > 0) return elements
+        el = el.parentElement
+      }
+      return []
     }
 
     /** One Edit trigger row inside a sent user message bubble. */
@@ -167,12 +204,7 @@ window.__ModuleLoader__.load({
         if (mode !== 'editing') return undefined
         const root = rootRef.current
         if (root === null) return undefined
-        const hidden = []
-        let el = root.nextElementSibling
-        while (el !== null) {
-          if ((el.textContent || '').trim() !== '') hidden.push(el)
-          el = el.nextElementSibling
-        }
+        const hidden = followingTextElements(root)
         hidden.forEach(el => { el.style.display = 'none' })
         return () => { hidden.forEach(el => { el.style.display = '' }) }
       }, [mode])
@@ -183,8 +215,8 @@ window.__ModuleLoader__.load({
           return
         }
         const target = resolveTarget(nodes, rootRef)
-        if (target === null) {
-          setError(t('resolveFailed'))
+        if (target.diagnostic !== undefined) {
+          setError(target.diagnostic)
           return
         }
         setBusy(true)
@@ -200,8 +232,8 @@ window.__ModuleLoader__.load({
           return
         }
         const target = resolveTarget(nodes, rootRef)
-        if (target === null) {
-          setError(t('resolveFailed'))
+        if (target.diagnostic !== undefined) {
+          setError(target.diagnostic)
           return
         }
         setBusy(true)
@@ -246,7 +278,7 @@ window.__ModuleLoader__.load({
             disabled: busy,
             onClick: () => {
               const target = resolveTarget(nodes, rootRef)
-              if (target !== null) setDraft(target.text)
+              if (target.diagnostic === undefined) setDraft(target.text)
               setMode('editing')
             },
           }, t('edit')),
