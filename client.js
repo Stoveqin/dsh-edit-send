@@ -349,11 +349,22 @@ window.__ModuleLoader__.load({
         if (root === null) return undefined
         if (entry.status === 'deleted') {
           setStatus('deleted')
-          hideBelow(root, true).forEach(el => { el.style.display = 'none' })
+          // Only hide when the raw log still shows the question: after a
+          // restart the derived view may already be correct; never touch a
+          // correct view (that is what used to eat the re-answer).
+          const visible = bubbleTextsFromDom(root)
+          if (visible.length > 0) {
+            hideBelow(root, true).forEach(el => { el.style.display = 'none' })
+          }
         } else if (entry.status === 'edited') {
           setStatus('edited')
-          const inserted = showReplacementText(root, entry.text || '')
-          scheduleEditScreen(root, inserted)
+          const visible = bubbleTextsFromDom(root)
+          const norm = (value) => value.replace(/\s+/g, ' ').trim()
+          const alreadyCorrect = visible.some(text => norm(text) === norm(entry.text || ''))
+          if (!alreadyCorrect) {
+            const inserted = showReplacementText(root, entry.text || '')
+            scheduleEditScreen(root, inserted)
+          }
         }
         return undefined
       }, [nodesReady, nodes])
@@ -389,17 +400,20 @@ window.__ModuleLoader__.load({
           setError(result.error || t('editFailed'))
           return
         }
-        // The screen follows the edit: the old question text stays hidden, the
-        // corrected text takes its place, and the stale answer below disappears.
+        // The screen follows the edit: verify the derived view first; only
+        // intervene when the bubble still shows the old text.
         committedRef.current = true
         setStatus('edited')
         setMode('collapsed')
         const root = rootRef.current
         if (root !== null) {
-          const inserted = showReplacementText(root, draft)
-          // The edit removes every exchange below, but the re-answer trigger
-          // row (created by the follow-up) and the new answer below it survive.
-          scheduleEditScreen(root, inserted)
+          const visible = bubbleTextsFromDom(root)
+          const norm = (value) => value.replace(/\s+/g, ' ').trim()
+          const alreadyCorrect = visible.some(text => norm(text) === norm(draft))
+          if (!alreadyCorrect) {
+            const inserted = showReplacementText(root, draft)
+            scheduleEditScreen(root, inserted)
+          }
         }
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
