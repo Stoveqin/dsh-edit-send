@@ -1,19 +1,23 @@
 /**
- * Client half of the edit-send bundle: a small trigger beside every sent
- * user message. One click reveals Edit / Delete options: editing opens an
- * inline textarea and, on save, rewrites the message and submits the
- * corrected text as a new turn so the model answers again; deleting asks
- * for a second click and removes the question together with its answer.
- * Both operations run the Host `/edituser` and `/deluser` commands through
- * the Remote command and session namespaces, so the UI, the commands, and
- * the agent tool share one Host operation.
+ * Client half of the edit-send bundle: a small "Edit ▾" row rendered directly
+ * inside every sent user message bubble (through Chat's own
+ * `conversation.chat.user.before` chain seat, which the official user
+ * renderer calls itself). Clicking it reveals Edit / Delete options:
+ * editing rewrites the message and re-answers it, deleting removes the
+ * question together with its answer. Both operations run the Host
+ * `/edituser` and `/deluser` commands, so the UI, the commands, and the
+ * agent tool share one Host operation.
+ *
+ * The chain seat receives only { source, kind }, so the row resolves its
+ * message identity by reading the bubble text from the DOM and matching it
+ * against the Chat snapshot's user nodes.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-edit-send',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState } = React
+    const { useState, useRef } = React
 
     /** Dictionary namespace owned by this plugin. */
     const NS = 'editSend'
@@ -25,13 +29,10 @@ window.__ModuleLoader__.load({
       save: '保存并重新回答',
       cancel: '取消',
       confirmDelete: '确认删除问答',
-      statusEdited: '已编辑',
-      statusDeleted: '已删除',
       editFailed: '编辑失败',
       deleteFailed: '删除失败',
+      resolveFailed: '无法定位这条消息',
       placeholder: '输入修改后的内容…',
-      deletedPlaceholder: '此问答已删除（模型历史中已移除）',
-      editedPlaceholder: '此消息已编辑，模型看到的是修改后的内容',
     }
 
     const en = {
@@ -41,13 +42,10 @@ window.__ModuleLoader__.load({
       save: 'Save and re-answer',
       cancel: 'Cancel',
       confirmDelete: 'Confirm delete Q&A',
-      statusEdited: 'Edited',
-      statusDeleted: 'Deleted',
       editFailed: 'Edit failed',
       deleteFailed: 'Delete failed',
+      resolveFailed: 'Cannot locate this message',
       placeholder: 'Enter the replacement text…',
-      deletedPlaceholder: 'This Q&A was deleted (removed from model history)',
-      editedPlaceholder: 'This message was edited; the model sees the corrected text',
     }
 
     /** UTF-8 safe base64 for the command transport. */
@@ -58,70 +56,35 @@ window.__ModuleLoader__.load({
       return btoa(binary)
     }
 
-    /** Whether an event is a user-sent user message a human sent. */
-    function isUserMessage(event) {
-      return event.type === 'user/message'
-        && event.data !== null
-        && typeof event.data === 'object'
-        && event.data.source !== null
-        && typeof event.data.source === 'object'
-        && event.data.source.kind === 'user'
+    /** Read the bubble text rendered after this row inside the same container. */
+    function bubbleTextFromDom(root) {
+      const container = root.parentElement
+      if (container === null) return ''
+      for (let el = root.nextElementSibling; el !== null; el = el.nextElementSibling) {
+        const text = (el.textContent || '').trim()
+        if (text !== '') return text
+      }
+      return ''
     }
 
-    /** Chat business definition: one trigger row per sent user message. */
-    const nodeDefinition = {
-      kind: 'user-message-actions',
-      target: 'chat',
-      match(event) {
-        if (event.type !== 'user/message') return null
-        const source = event.data !== null && typeof event.data === 'object'
-          ? event.data.source
-          : null
-        if (source === null || typeof source !== 'object' || source.kind !== 'user') return null
-        if (event.surfaceOp === 'append') return { id: String(event.data.id), role: 'start' }
-        if (source.deleted === true) return { id: String(event.data.id), role: 'update' }
-        if (source.edited === true) return { id: String(event.data.id), role: 'update' }
-        return null
-      },
-      start(_context, match) {
-        const event = match.event
-        const text = event.data.content
+    /** Find the Chat user node whose text matches the bubble; latest wins. */
+    function findUserNode(nodes, text) {
+      let found = null
+      for (const key of Object.keys(nodes)) {
+        const node = nodes[key]
+        if (node === null || typeof node !== 'object' || node.kind !== 'user') continue
+        const data = node.data
+        if (data === null || typeof data !== 'object') continue
+        const nodeText = (data.content || [])
           .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
           .map(block => block.text)
           .join('')
-        return {
-          messageId: String(event.data.id),
-          seq: event.seq,
-          time: event.time,
-          text,
-          status: 'sent',
+        if (nodeText !== text) continue
+        if (found === null || (node.seq || 0) > (found.seq || 0)) {
+          found = { messageId: String(data.messageId), text: nodeText, seq: node.seq || 0 }
         }
-      },
-      update(context, match) {
-        const source = match.event.data !== null && typeof match.event.data === 'object'
-          ? match.event.data.source
-          : null
-        if (source === null || source.kind !== 'user') return context.state
-        if (source.deleted === true) return { ...context.state, status: 'deleted' }
-        if (source.edited === true) return { ...context.state, status: 'edited' }
-        return context.state
-      },
-      buildViewNode(context) {
-        if (context.state === undefined) return null
-        const location = (context.start !== undefined && context.start.location)
-          || (context.matches[0] !== undefined && context.matches[0].location)
-          || { kind: 'unresolved' }
-        return {
-          key: context.key,
-          kind: 'user-message-actions',
-          id: context.id,
-          target: 'chat',
-          anchorSeq: context.start !== undefined ? context.start.event.seq : context.state.seq,
-          location,
-          visibility: 'visible',
-          data: context.state,
-        }
-      },
+      }
+      return found
     }
 
     const rowStyle = {
@@ -158,52 +121,63 @@ window.__ModuleLoader__.load({
       boxSizing: 'border-box',
     }
 
-    /** One trigger row beside a sent user message. */
-    function UserMessageActions(props) {
-      const node = props.node
+    /** Resolve and return the message this row belongs to, or null. */
+    function resolveTarget(nodes, rootRef) {
+      const text = bubbleTextFromDom(rootRef.current)
+      if (text === '') return null
+      return findUserNode(nodes, text)
+    }
+
+    /** One Edit trigger row inside a sent user message bubble. */
+    function ActionsRow(props) {
       const t = props.t
       const edit = props.edit
       const remove = props.remove
+      const nodes = typeof props.useChat === 'function'
+        ? props.useChat(snapshot => snapshot.nodes)
+        : {}
       const [mode, setMode] = useState('collapsed')
-      const [draft, setDraft] = useState(node.data.text)
+      const [draft, setDraft] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
-
-      React.useEffect(() => {
-        setDraft(node.data.text)
-        setMode('collapsed')
-        setError(null)
-      }, [node.data.seq, node.data.status])
+      const rootRef = useRef(null)
 
       async function runEdit() {
-        if (edit === undefined) return
+        if (edit === undefined) {
+          setError(t('editFailed'))
+          return
+        }
+        const target = resolveTarget(nodes, rootRef)
+        if (target === null) {
+          setError(t('resolveFailed'))
+          return
+        }
         setBusy(true)
         setError(null)
-        const result = await edit(node.data.messageId, draft)
+        const result = await edit(target.messageId, draft)
         setBusy(false)
         if (!result.ok) setError(result.error || t('editFailed'))
       }
 
       async function runDelete() {
-        if (remove === undefined) return
+        if (remove === undefined) {
+          setError(t('deleteFailed'))
+          return
+        }
+        const target = resolveTarget(nodes, rootRef)
+        if (target === null) {
+          setError(t('resolveFailed'))
+          return
+        }
         setBusy(true)
         setError(null)
-        const result = await remove(node.data.messageId)
+        const result = await remove(target.messageId)
         setBusy(false)
         if (!result.ok) setError(result.error || t('deleteFailed'))
       }
 
-      const status = node.data.status
-
-      if (status === 'deleted') {
-        return h('div', {
-          style: { ...rowStyle, opacity: 0.55 },
-          'data-edit-send': 'deleted',
-        }, h('span', null, t('deletedPlaceholder')))
-      }
-
       if (mode === 'editing') {
-        return h('div', { style: rowStyle }, [
+        return h('div', { ref: rootRef, style: rowStyle }, [
           h('textarea', {
             style: textareaStyle,
             value: draft,
@@ -223,23 +197,21 @@ window.__ModuleLoader__.load({
               disabled: busy,
               onClick: () => { setMode('collapsed') },
             }, t('cancel')),
-            noted === null ? null : h('span', { style: { opacity: 0.7 } }, noted),
             error === null ? null : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
           ]),
         ])
       }
 
       const children = []
-      if (status === 'edited') {
-        children.push(h('span', { style: { flex: '0 0 auto', opacity: 0.7 } }, t('editedPlaceholder')))
-      }
       if (mode === 'expanded') {
+        const target = resolveTarget(nodes, rootRef)
+        if (target !== null) setDraft(target.text)
         children.push(
           h('button', {
             type: 'button',
             style: buttonStyle(false),
             disabled: busy,
-            onClick: () => { setDraft(node.data.text); setMode('editing') },
+            onClick: () => { setMode('editing') },
           }, t('edit')),
           h('button', {
             type: 'button',
@@ -265,18 +237,17 @@ window.__ModuleLoader__.load({
       if (error !== null) {
         children.push(h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error))
       }
-      return h('div', { style: rowStyle, 'data-edit-send': `${status}/${mode}` }, children)
+      return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': mode }, children)
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.commands', 'uiConversation'],
+      inject: ['slots', 'locale', 'remote', 'remote.commands'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'edit-send: dictionaries')
-        ctx.effect(() => ctx.uiConversation.events.register(nodeDefinition), 'edit-send: conversation definition')
-        ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
-          name: 'conversation.chat.node',
-          key: 'user-message-actions',
+        ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
+          name: 'conversation.chat.user.before',
           locale: NS,
+          select: (owner) => (owner !== null && typeof owner === 'object' && owner.kind === 'user') ? {} : null,
           inject: (sessionId) => ({
             edit: async (messageId, text) => {
               const result = await ctx.remote.commands.execute(sessionId, `/edituser ${messageId} ${toBase64(text)}`, [])
@@ -291,7 +262,7 @@ window.__ModuleLoader__.load({
               return { ok: true }
             },
           }),
-        }, UserMessageActions))
+        }, ActionsRow))
       },
     }
   },
