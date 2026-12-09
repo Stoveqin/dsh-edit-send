@@ -296,16 +296,44 @@ window.__ModuleLoader__.load({
       return lines.join(' ; ')
     }
 
-    /** Find the re-answer injection row anywhere in the document (smallest match). */
-    function findReanswerMarker() {
+    /** Collect assistant nodes from the Chat node store. */
+    function collectAssistantNodes(store) {
+      if (store !== null && typeof store === 'object' && typeof store.values === 'function') {
+        return store.values().filter(node => node !== null && typeof node === 'object' && node.kind === 'assistant-step')
+      }
+      const out = []
+      for (const key of Object.keys(store || {})) {
+          const node = store[key]
+          if (node !== null && typeof node === 'object' && node.kind === 'assistant-step') out.push(node)
+        }
+      return out
+    }
+
+    /** The newest assistant answer's text from the Chat snapshot. */
+    function newestAnswerText(nodes) {
+      const assistants = collectAssistantNodes(nodes)
+        .map(node => ({ seq: typeof node.anchorSeq === 'number' ? node.anchorSeq : 0, text: (node.data && node.data.blocks || [])
+          .filter(block => block !== null && typeof block === 'object' && block.kind === 'text')
+          .map(block => block.text || '')
+          .join('') }))
+        .filter(entry => entry.text !== '')
+        .sort((left, right) => left.seq - right.seq)
+      const last = assistants[assistants.length - 1]
+      return last === undefined ? '' : last.text
+    }
+
+    /** Find the DOM element rendering `text` (normalized prefix match, smallest). */
+    function findAnswerElement(text) {
+      if (text === '') return null
+      const needle = text.replace(/\s+/g, ' ').trim().slice(0, 40)
+      if (needle === '') return null
       let best = null
       try {
-        const candidates = document.querySelectorAll('*')
-        for (const candidate of candidates) {
+        for (const candidate of document.querySelectorAll('*')) {
           if (candidate.nodeType !== 1) continue
-          const text = candidate.textContent || ''
-          if (text.indexOf('please answer the corrected version') === -1) continue
-          if (best === null || text.length < best.textContent.length) best = candidate
+          const own = (candidate.textContent || '').replace(/\s+/g, ' ')
+          if (own.indexOf(needle) === -1) continue
+          if (best === null || own.length < best.textContent.length) best = candidate
         }
       } catch {
         return null
@@ -313,19 +341,25 @@ window.__ModuleLoader__.load({
       return best
     }
 
-    /** Move the re-answer turn (marker through its last element) after `row`. */
-    function moveReanswerAfter(row, marker) {
-      const parent = marker.parentElement
+    /** Move the answer element and its turn rows (up to trigger rows) after `row`. */
+    function moveAnswerAfter(row, answerEl) {
+      const parent = answerEl.parentElement
       if (parent === null || row.parentElement === null) return
       const siblings = Array.prototype.slice.call(parent.children)
-      const start = siblings.indexOf(marker)
+      const start = siblings.indexOf(answerEl)
       if (start === -1) return
       const items = []
-      for (let i = start; i < siblings.length; i += 1) {
+      for (let i = start; i >= 0; i -= 1) {
         const sib = siblings[i]
         if (sib.querySelector('[data-edit-send]')) break
-        if (sib.querySelector('textarea')) break
+        items.unshift(sib)
+      }
+      let end = start + 1
+      while (end < siblings.length) {
+        const sib = siblings[end]
+        if (sib.querySelector('[data-edit-send]')) break
         items.push(sib)
+        end += 1
       }
       if (items.length === 0) return
       let ref = row.nextSibling
@@ -334,15 +368,15 @@ window.__ModuleLoader__.load({
 
     /**
      * Hide the stale exchanges below an edit and move the re-answer turn right
-     * after the edited question. Retries until the marker appears (it renders
-     * at the bottom, possibly after the restore).
+     * after the edited question. The re-answer is located from the Chat
+     * snapshot (its text), so no rendered marker is required.
      */
-    function scheduleEditScreen(row, inserted, onFail) {
-      const delays = [0, 600, 1500, 3000, 5000]
+    function scheduleEditScreen(row, inserted, nodes, onFail) {
+      const delays = [0, 600, 1500, 3000, 5000, 8000]
       let index = 0
       function attempt() {
-        const marker = findReanswerMarker()
-        if (marker === null) {
+        const answerEl = findAnswerElement(newestAnswerText(nodes))
+        if (answerEl === null || answerEl === inserted || answerEl.contains(inserted)) {
           if (index < delays.length - 1) {
             index += 1
             window.setTimeout(attempt, delays[index])
@@ -351,8 +385,8 @@ window.__ModuleLoader__.load({
           }
           return
         }
-        hideRange(inserted, marker, composerElement())
-        moveReanswerAfter(row, marker)
+        hideRange(inserted, findNextTriggerRow(inserted), composerElement())
+        moveAnswerAfter(row, answerEl)
       }
       attempt()
     }
@@ -438,7 +472,7 @@ window.__ModuleLoader__.load({
             ? root.parentElement.querySelector('[data-edit-send-replacement]')
             : null
           if (inserted === null) inserted = showReplacementText(root, entry.text || '')
-          scheduleEditScreen(root, inserted, () => {
+          scheduleEditScreen(root, inserted, nodes, () => {
             if (onFail !== undefined) onFail(`diag: edit marker not found; ${describeDom(root)}`)
           })
         }
