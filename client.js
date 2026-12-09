@@ -249,39 +249,49 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    /** Whether `sib` lies at or after the marker in document order. */
+    function afterMarker(marker, sib) {
+      try {
+        return !!(marker.compareDocumentPosition(sib) & Node.DOCUMENT_POSITION_FOLLOWING)
+      } catch {
+        return true
+      }
+    }
+
     /**
      * Hide the stale exchanges below an edit, keeping the re-answer visible.
      * Retries until the re-answer trigger row appears (it may render after the
-     * restore); if it never appears, hides nothing so the re-answer can never
-     * be lost.
+     * restore). The walk stops at the first element that contains the marker or
+     * lies after it in document order — position-based, so nesting cannot hide
+     * the re-answer. If the marker never appears, nothing is hidden.
      */
     function scheduleEditScreen(root, inserted) {
       const delays = [0, 600, 1500, 3000, 5000]
       let index = 0
       function attempt() {
         const marker = findReanswerMarker(root)
-        if (marker !== null) {
-          const hide = []
-          let el = inserted
-          let levels = 0
-          while (el !== null && el.parentElement !== null && levels < 8) {
-            levels += 1
-            let sib = el.nextElementSibling
-            while (sib !== null) {
-              if (sib === marker || sib.contains(marker)) return hideFor(inserted, hide)
-              hide.push(sib)
-              sib = sib.nextElementSibling
-            }
-            el = el.parentElement
+        if (marker === null) {
+          if (index < delays.length - 1) {
+            index += 1
+            window.setTimeout(attempt, delays[index])
           }
-          hideFor(inserted, hide)
           return
         }
-        index += 1
-        if (index < delays.length) window.setTimeout(attempt, delays[index])
-      }
-      function hideFor(inserted, hide) {
-        hide.forEach(el => { el.style.display = 'none' })
+        const hide = []
+        let el = inserted
+        let levels = 0
+        while (el !== null && el.parentElement !== null && levels < 8) {
+          levels += 1
+          let sib = el.nextElementSibling
+          while (sib !== null) {
+            if (sib === marker || sib.contains(marker) || afterMarker(marker, sib)) break
+            hide.push(sib)
+            sib = sib.nextElementSibling
+          }
+          if (sib !== null) break
+          el = el.parentElement
+        }
+        hide.forEach(node => { node.style.display = 'none' })
       }
       attempt()
     }
