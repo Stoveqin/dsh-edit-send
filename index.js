@@ -158,18 +158,18 @@ function parseTarget(rawInput, action) {
   return { messageId }
 }
 
-/** Apply one parsed command against the invoking agent's session. */
+/** Apply one parsed command against the invoking agent's session (silent success). */
 function applyCommand(invocation, action, rawInput) {
   const parsed = parseTarget(rawInput, action)
   if (parsed.error !== undefined) return { kind: 'error', text: parsed.error }
   if (action === 'edituser') {
     const result = editUserMessage(invocation.agent, parsed.messageId, parsed.text)
     if (!result.ok) return { kind: 'error', text: result.error }
-    return { kind: 'success', text: `Sent message ${parsed.messageId} was edited in place; a re-answer follows (original seq ${result.originalSeq}).` }
+    return { kind: 'success' }
   }
   const result = deleteUserMessage(invocation.agent, parsed.messageId)
   if (!result.ok) return { kind: 'error', text: result.error }
-  return { kind: 'success', text: `Sent message ${parsed.messageId} and its answer were deleted (original seq ${result.originalSeq}).` }
+  return { kind: 'success' }
 }
 
 /**
