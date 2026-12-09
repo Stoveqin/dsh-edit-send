@@ -67,21 +67,40 @@ window.__ModuleLoader__.load({
       return ''
     }
 
+    /** Collect user-kind nodes from the Chat node store (Map-like or plain). */
+    function collectUserNodes(store) {
+      if (store !== null && typeof store === 'object' && typeof store.values === 'function') {
+        return store.values().filter(node => node !== null && typeof node === 'object' && node.kind === 'user')
+      }
+      const out = []
+      for (const key of Object.keys(store || {})) {
+        const node = store[key]
+        if (node !== null && typeof node === 'object' && node.kind === 'user') out.push(node)
+      }
+      return out
+    }
+
+    /** Compare bubble text against a node's text; exact first, whitespace-normalized fallback. */
+    function textMatches(nodeText, bubbleText) {
+      if (nodeText === bubbleText) return true
+      const norm = (value) => value.replace(/\s+/g, ' ').trim()
+      return norm(nodeText) === norm(bubbleText) && norm(nodeText) !== ''
+    }
+
     /** Find the Chat user node whose text matches the bubble; latest wins. */
     function findUserNode(nodes, text) {
       let found = null
-      for (const key of Object.keys(nodes)) {
-        const node = nodes[key]
-        if (node === null || typeof node !== 'object' || node.kind !== 'user') continue
+      for (const node of collectUserNodes(nodes)) {
         const data = node.data
         if (data === null || typeof data !== 'object') continue
         const nodeText = (data.content || [])
           .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
           .map(block => block.text)
           .join('')
-        if (nodeText !== text) continue
-        if (found === null || (node.seq || 0) > (found.seq || 0)) {
-          found = { messageId: String(data.messageId), text: nodeText, seq: node.seq || 0 }
+        if (!textMatches(nodeText, text)) continue
+        const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
+        if (found === null || seq > found.seq) {
+          found = { messageId: String(data.messageId), text: nodeText, seq }
         }
       }
       return found
@@ -141,6 +160,22 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
       const rootRef = useRef(null)
+
+      // Inline editing: while editing, the bubble's rendered text is hidden and the
+      // textarea takes its place, so the question is edited in place.
+      React.useEffect(() => {
+        if (mode !== 'editing') return undefined
+        const root = rootRef.current
+        if (root === null) return undefined
+        const hidden = []
+        let el = root.nextElementSibling
+        while (el !== null) {
+          if ((el.textContent || '').trim() !== '') hidden.push(el)
+          el = el.nextElementSibling
+        }
+        hidden.forEach(el => { el.style.display = 'none' })
+        return () => { hidden.forEach(el => { el.style.display = '' }) }
+      }, [mode])
 
       async function runEdit() {
         if (edit === undefined) {
@@ -204,14 +239,16 @@ window.__ModuleLoader__.load({
 
       const children = []
       if (mode === 'expanded') {
-        const target = resolveTarget(nodes, rootRef)
-        if (target !== null) setDraft(target.text)
         children.push(
           h('button', {
             type: 'button',
             style: buttonStyle(false),
             disabled: busy,
-            onClick: () => { setMode('editing') },
+            onClick: () => {
+              const target = resolveTarget(nodes, rootRef)
+              if (target !== null) setDraft(target.text)
+              setMode('editing')
+            },
           }, t('edit')),
           h('button', {
             type: 'button',
