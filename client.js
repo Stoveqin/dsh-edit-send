@@ -60,6 +60,27 @@ window.__ModuleLoader__.load({
       return btoa(binary)
     }
 
+    /** Read the persisted per-session screen state (survives a restart). */
+    function loadState(sessionId) {
+      try {
+        const raw = localStorage.getItem(`dsh-edit-send:${sessionId}`)
+        if (raw === null) return {}
+        const parsed = JSON.parse(raw)
+        return parsed !== null && typeof parsed === 'object' ? parsed : {}
+      } catch {
+        return {}
+      }
+    }
+
+    /** Persist the screen state so the modified view survives a restart. */
+    function saveState(sessionId, state) {
+      try {
+        localStorage.setItem(`dsh-edit-send:${sessionId}`, JSON.stringify(state))
+      } catch {
+        // Storage unavailable: the edit still applies to model history.
+      }
+    }
+
     /** Read candidate texts rendered after this row, climbing ancestors (the chain outlet may wrap the component). */
     function bubbleTextsFromDom(root) {
       let el = root
@@ -240,6 +261,40 @@ window.__ModuleLoader__.load({
       const rootRef = useRef(null)
       const committedRef = useRef(false)
 
+      // Restore the persisted screen state on mount: after a restart the Chat
+      // re-renders from the raw log, so the modified view is reapplied here.
+      React.useEffect(() => {
+        const sid = typeof props.sessionId === 'string' ? props.sessionId : null
+        if (sid === null) return undefined
+        const target = resolveTarget(nodes, rootRef)
+        if (target.diagnostic !== undefined) return undefined
+        const state = loadState(sid)
+        const entry = state[target.messageId]
+        // Prune entries for messages that no longer exist in this window.
+        const live = {}
+        for (const node of collectUserNodes(nodes)) {
+          const data = node.data
+          if (data !== null && typeof data === 'object') live[String(data.messageId)] = true
+        }
+        const pruned = {}
+        for (const key of Object.keys(state)) {
+          if (live[key]) pruned[key] = state[key]
+        }
+        saveState(sid, pruned)
+        if (entry === undefined) return undefined
+        const root = rootRef.current
+        if (root === null) return undefined
+        if (entry.status === 'deleted') {
+          setStatus('deleted')
+          hideBelow(root, true).forEach(el => { el.style.display = 'none' })
+        } else if (entry.status === 'edited') {
+          setStatus('edited')
+          const inserted = showReplacementText(root, entry.text || '')
+          hideBelow(inserted, false).forEach(el => { el.style.display = 'none' })
+        }
+        return undefined
+      }, [])
+
       // Inline editing: while editing, the bubble's rendered text is hidden and the
       // textarea takes its place, so the question is edited in place.
       React.useEffect(() => {
@@ -283,6 +338,12 @@ window.__ModuleLoader__.load({
           // corrected text is hidden until the composer area.
           hideBelow(inserted, false).forEach(el => { el.style.display = 'none' })
         }
+        const sid = typeof props.sessionId === 'string' ? props.sessionId : null
+        if (sid !== null) {
+          const state = loadState(sid)
+          state[target.messageId] = { status: 'edited', text: draft }
+          saveState(sid, state)
+        }
       }
 
       async function runDelete() {
@@ -313,6 +374,12 @@ window.__ModuleLoader__.load({
           // Delete removes this question and its answer only; later questions
           // survive, so the walk stops at their trigger rows (or the composer).
           hideBelow(root, true).forEach(el => { el.style.display = 'none' })
+        }
+        const sid = typeof props.sessionId === 'string' ? props.sessionId : null
+        if (sid !== null) {
+          const state = loadState(sid)
+          state[target.messageId] = { status: 'deleted' }
+          saveState(sid, state)
         }
       }
 
