@@ -32,6 +32,8 @@ window.__ModuleLoader__.load({
       editFailed: '编辑失败',
       deleteFailed: '删除失败',
       resolveFailed: '无法定位这条消息',
+      deletedPlaceholder: '此问答已删除（模型历史中已移除）',
+      editedPlaceholder: '已编辑，模型看到的是修改后的内容',
       placeholder: '输入修改后的内容…',
     }
 
@@ -45,6 +47,8 @@ window.__ModuleLoader__.load({
       editFailed: 'Edit failed',
       deleteFailed: 'Delete failed',
       resolveFailed: 'Cannot locate this message',
+      deletedPlaceholder: 'This Q&A was deleted (removed from model history)',
+      editedPlaceholder: 'Edited; the model sees the corrected text',
       placeholder: 'Enter the replacement text…',
     }
 
@@ -184,6 +188,45 @@ window.__ModuleLoader__.load({
       return []
     }
 
+    /** The element that directly contains the whole Chat flow (bubbles as children). */
+    function flowContainerOf(root) {
+      let el = root
+      for (let level = 0; level < 8; level += 1) {
+        if (el === null || el.parentElement === null) return null
+        const parent = el.parentElement
+        if (parent.nextElementSibling === null
+          && parent.parentElement !== null && parent.parentElement.nextElementSibling === null) {
+          return parent
+        }
+        el = parent
+      }
+      return null
+    }
+
+    /** Hide every bubble below this one until the next user bubble (which owns another row). */
+    function hideExchange(root) {
+      const flow = flowContainerOf(root)
+      if (flow === null) return
+      const children = Array.prototype.slice.call(flow.children)
+      const myIndex = children.findIndex(el => el.contains(root))
+      if (myIndex === -1) return
+      for (let i = myIndex + 1; i < children.length; i += 1) {
+        if (children[i].querySelector('[data-edit-send]')) break
+        children[i].style.display = 'none'
+      }
+    }
+
+    /** Insert the corrected text where the original question was. */
+    function showReplacementText(root, text) {
+      const div = document.createElement('div')
+      div.style.fontSize = '13px'
+      div.style.lineHeight = '1.6'
+      div.style.color = 'var(--dsw-alias-label-primary)'
+      div.style.wordBreak = 'break-word'
+      div.textContent = text
+      root.insertAdjacentElement('afterend', div)
+    }
+
     /** One Edit trigger row inside a sent user message bubble. */
     function ActionsRow(props) {
       const t = props.t
@@ -193,10 +236,12 @@ window.__ModuleLoader__.load({
         ? props.useChat(snapshot => snapshot.nodes)
         : {}
       const [mode, setMode] = useState('collapsed')
+      const [status, setStatus] = useState('sent')
       const [draft, setDraft] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
       const rootRef = useRef(null)
+      const committedRef = useRef(false)
 
       // Inline editing: while editing, the bubble's rendered text is hidden and the
       // textarea takes its place, so the question is edited in place.
@@ -206,7 +251,9 @@ window.__ModuleLoader__.load({
         if (root === null) return undefined
         const hidden = followingTextElements(root)
         hidden.forEach(el => { el.style.display = 'none' })
-        return () => { hidden.forEach(el => { el.style.display = '' }) }
+        return () => {
+          if (!committedRef.current) hidden.forEach(el => { el.style.display = '' })
+        }
       }, [mode])
 
       async function runEdit() {
@@ -223,7 +270,20 @@ window.__ModuleLoader__.load({
         setError(null)
         const result = await edit(target.messageId, draft)
         setBusy(false)
-        if (!result.ok) setError(result.error || t('editFailed'))
+        if (!result.ok) {
+          setError(result.error || t('editFailed'))
+          return
+        }
+        // The screen follows the edit: the old question text stays hidden, the
+        // corrected text takes its place, and the stale answer below disappears.
+        committedRef.current = true
+        setStatus('edited')
+        setMode('collapsed')
+        const root = rootRef.current
+        if (root !== null) {
+          showReplacementText(root, draft)
+          hideExchange(root)
+        }
       }
 
       async function runDelete() {
@@ -240,7 +300,20 @@ window.__ModuleLoader__.load({
         setError(null)
         const result = await remove(target.messageId)
         setBusy(false)
-        if (!result.ok) setError(result.error || t('deleteFailed'))
+        if (!result.ok) {
+          setError(result.error || t('deleteFailed'))
+          return
+        }
+        // The screen follows the delete: the question text and the answer below
+        // disappear (the model history was already cleaned by the Host).
+        committedRef.current = true
+        setStatus('deleted')
+        setMode('collapsed')
+        const root = rootRef.current
+        if (root !== null) {
+          followingTextElements(root).forEach(el => { el.style.display = 'none' })
+          hideExchange(root)
+        }
       }
 
       if (mode === 'editing') {
@@ -269,7 +342,18 @@ window.__ModuleLoader__.load({
         ])
       }
 
+      if (status === 'deleted') {
+        return h('div', {
+          ref: rootRef,
+          style: { ...rowStyle, opacity: 0.55 },
+          'data-edit-send': 'deleted',
+        }, h('span', null, t('deletedPlaceholder')))
+      }
+
       const children = []
+      if (status === 'edited') {
+        children.push(h('span', { style: { flex: '0 0 auto', opacity: 0.7 } }, t('editedPlaceholder')))
+      }
       if (mode === 'expanded') {
         children.push(
           h('button', {
@@ -306,7 +390,7 @@ window.__ModuleLoader__.load({
       if (error !== null) {
         children.push(h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error))
       }
-      return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': mode }, children)
+      return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': `${status}/${mode}` }, children)
     }
 
     return {
