@@ -157,10 +157,11 @@ window.__ModuleLoader__.load({
       lineHeight: '20px',
       padding: '0 10px',
       borderRadius: 6,
-      border: `1px solid ${danger ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-border-l1)'}`,
-      background: 'var(--dsw-alias-bg-layer-1)',
+      border: 'none',
+      background: 'transparent',
       color: danger ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)',
       cursor: 'pointer',
+      textDecoration: 'none',
     })
 
     const textareaStyle = {
@@ -473,26 +474,9 @@ window.__ModuleLoader__.load({
           }
         }
       } else if (entry.status === 'edited') {
-        // Reapply on every pass: the answer streams in over seconds, and
-        // each re-render must re-hide the stale view once it lands.
-        let inserted = root.parentElement !== null
-          ? root.parentElement.querySelector('[data-edit-send-replacement]')
-          : null
-        if (inserted === null) inserted = showReplacementText(root, entry.text || '')
-        applyEditScreen(root)
-        // Safety net: React re-renders may wipe the replacement; keep the
-        // question visible at all times.
-        window.setTimeout(() => {
-          const root2 = rootRef.current
-          if (root2 === null) return
-          const cur = root2.parentElement !== null
-            ? root2.parentElement.querySelector('[data-edit-send-replacement]')
-            : null
-          if (cur === null || !cur.isConnected || cur.style.display === 'none') {
-            showReplacementText(root2, entry.text || '')
-          }
-          applyEditScreen(root2)
-        }, 4000)
+        // No screen surgery: the Host removed the stale exchange from model
+        // history and sent the corrected question as a fresh human message,
+        // which Chat renders natively with its answer right below.
       }
     }
 
@@ -608,19 +592,18 @@ window.__ModuleLoader__.load({
           setError(result.error || t('editFailed'))
           return
         }
-        // The screen follows the edit: persist the state and reapply it now;
-        // the observer re-applies after every React re-render (the re-answer
-        // streaming would otherwise wipe the surgery).
+        // No DOM surgery: the Host removed the old exchange and submitted the
+        // corrected question as a new human message. Chat renders the new
+        // question and its answer natively, right below each other.
         committedRef.current = true
         setStatus('edited')
         setMode('collapsed')
+        setDiag(`已编辑：修正后的问题已作为新消息发出（目标=${target.messageId}）`)
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
           const state = loadState(sid)
           state[target.messageId] = { status: 'edited', text: draft }
           saveState(sid, state)
-          applyPersisted(sid, nodes, rootRef, (message) => { setError(message); setDiag(message) })
-          setDiag(`编辑目标=${target.messageId}`)
         }
       }
 

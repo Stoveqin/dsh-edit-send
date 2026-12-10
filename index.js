@@ -96,14 +96,12 @@ function editUserMessage(agent, messageId, text) {
     return { ok: false, error: `No sent user message with id ${messageId}` }
   }
   const originalSeq = anchorSeqOf(anchor)
-  // The replacement range extends to the surface tail: every exchange below
-  // the edited question disappears together with the stale answer, so the new
-  // answer follows the corrected question directly.
+  // Remove the edited question and everything below it from model history.
   const nodes = session.surface.nodes
   const endSeq = nodes.length > 0 ? nodes[nodes.length - 1] : anchor.seq
-  replaceUserMessage(session, anchor, endSeq,
-    text.trim().length === 0 ? [] : [{ type: 'text', text }],
-    { edited: true, originalSeq })
+  replaceUserMessage(session, anchor, endSeq, [], { edited: true, originalSeq })
+  // Send the corrected text as a new human message: the Chat renders it
+  // natively with its answer right below, so no screen surgery is needed.
   reanswer(agent, text)
   return { ok: true, originalSeq }
 }
@@ -126,14 +124,14 @@ function deleteUserMessage(agent, messageId) {
   return { ok: true, originalSeq }
 }
 
-/** Submit a re-answer turn that renders as an injected context row, not a new user bubble. */
+/** Send the corrected question as a new human message so it renders natively. */
 function reanswer(agent, text) {
   try {
     agent.followup({
       id: randomUUID(),
       role: 'user',
-      content: [{ type: 'text', text: `The question above was edited; please answer the corrected version:\n\n${text}` }],
-      source: { kind: 'edit-continuation' },
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
     })
   } catch {
     // A disposed agent cannot start the follow-up; the edit itself stands.
