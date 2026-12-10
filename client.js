@@ -179,12 +179,27 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Hide one deleted Q&A on screen, found by its question text. */
+    /**
+     * Hide one deleted Q&A on screen. The turn's DOM order is not guaranteed
+     * (the tail button may render before the answer), so hide from the
+     * question bubble forward until the SECOND trigger row: that span
+     * covers the question, the answer, and the button in either order.
+     */
     function hideDeletedByText(text) {
       try {
         const bubble = findBubble(text)
         if (bubble !== null) {
-          hideBetween(bubble, nextTriggerRowAfter(bubble), composerElement())
+          const list = elementsAfter(bubble)
+          let seenRows = 0
+          for (const el of list) {
+            if (el.querySelector('textarea')) break
+            if (el.querySelector('[data-edit-send]')) {
+              seenRows += 1
+              if (seenRows >= 2) break
+              continue
+            }
+            el.style.display = 'none'
+          }
         }
         hideRail(text)
       } catch (error) {
