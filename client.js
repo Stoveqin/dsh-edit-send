@@ -298,109 +298,60 @@ window.__ModuleLoader__.load({
       return lines.join(' ; ')
     }
 
-    /** Collect assistant nodes from the Chat node store. */
-    function collectAssistantNodes(store) {
-      if (store !== null && typeof store === 'object' && typeof store.values === 'function') {
-        return store.values().filter(node => node !== null && typeof node === 'object' && node.kind === 'assistant-step')
-      }
-      const out = []
-      for (const key of Object.keys(store || {})) {
-          const node = store[key]
-          if (node !== null && typeof node === 'object' && node.kind === 'assistant-step') out.push(node)
-        }
-      return out
-    }
-
-    /** The newest assistant answer's text from the Chat snapshot. */
-    function newestAnswerText(nodes) {
-      const assistants = collectAssistantNodes(nodes)
-        .map(node => ({ seq: typeof node.anchorSeq === 'number' ? node.anchorSeq : 0, text: (node.data && node.data.blocks || [])
-          .filter(block => block !== null && typeof block === 'object' && block.kind === 'text')
-          .map(block => block.text || '')
-          .join('') }))
-        .filter(entry => entry.text !== '')
-        .sort((left, right) => left.seq - right.seq)
-      const last = assistants[assistants.length - 1]
-      return last === undefined ? '' : last.text
-    }
-
-    /** Find the DOM element rendering `text` (normalized prefix match, smallest). */
-    function findAnswerElement(text) {
-      if (text === '') return null
-      const needle = text.replace(/\s+/g, ' ').trim().slice(0, 40)
-      if (needle === '') return null
-      let best = null
-      try {
-        for (const candidate of document.querySelectorAll('*')) {
-          if (candidate.nodeType !== 1) continue
-          const own = (candidate.textContent || '').replace(/\s+/g, ' ')
-          if (own.indexOf(needle) === -1) continue
-          if (best === null || own.length < best.textContent.length) best = candidate
-        }
-      } catch {
-        return null
-      }
-      return best
-    }
-
-    /** Move the answer element (unwrapped to its turn row) after `anchor`. */
-    function moveAnswerAfter(row, answerEl, anchor) {
-      // Unwrap wrapper layers to the turn-level element.
-      let el = answerEl
-      let guard = 0
-      while (guard < 10) {
-        guard += 1
-        if (el === null || el.children.length === 0 || el.children.length > 1) break
-        el = el.children[0]
-      }
-      const parent = el.parentElement
-      if (parent === null || row.parentElement === null) return
-      const siblings = Array.prototype.slice.call(parent.children)
-      const start = siblings.indexOf(el)
-      if (start === -1) return
-      const items = []
-      for (let i = start; i >= 0; i -= 1) {
-        const sib = siblings[i]
-        if (sib.querySelector('[data-edit-send]')) break
-        items.unshift(sib)
-      }
-      let end = start + 1
-      while (end < siblings.length) {
-        const sib = siblings[end]
-        if (sib.querySelector('[data-edit-send]')) break
-        if (sib.querySelector('textarea')) break
-        items.push(sib)
-        end += 1
-      }
-      if (items.length === 0) return
-      // Land the answer after the replacement question text (or the row).
-      let ref = anchor !== null && anchor.isConnected ? anchor.nextSibling : row.nextSibling
-      for (const item of items) row.parentNode.insertBefore(item, ref)
-    }
-
     /**
-     * Hide the stale content below an edit, keeping the new answer visible.
-     * The edited question is always the latest one, so the new answer renders
-     * right below it naturally — no moving needed. The boundary is the new
-     * answer itself (located from the snapshot text).
+     * Apply the edited view: below the trigger row, keep only the newest
+     * answer (the last text-bearing element before the composer) and any
+     * later questions (trigger rows); hide everything else — the old
+     * question bubble, the old answer, and every stale exchange. No
+     * snapshot data or rendered marker is required: pure DOM heuristics.
      */
-    function scheduleEditScreen(row, inserted, nodes, onFail) {
-      const delays = [0, 600, 1500, 3000, 5000, 8000]
-      let index = 0
-      function attempt() {
-        const answerEl = findAnswerElement(newestAnswerText(nodes))
-        if (answerEl === null || answerEl === inserted || answerEl.contains(inserted)) {
-          if (index < delays.length - 1) {
-            index += 1
-            window.setTimeout(attempt, delays[index])
-          } else if (onFail !== undefined) {
-            onFail()
-          }
-          return
-        }
-        hideRange(inserted, answerEl, composerElement())
+    function applyEditScreen(root) {
+      const composer = composerElement()
+      const range = []
+      let walker = null
+      try {
+        walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
+      } catch {
+        return
       }
-      attempt()
+      let el = walker.currentNode
+      while (el !== null && el !== root) el = walker.nextNode()
+      if (el === null) return
+      let cur = walker.nextNode()
+      while (cur !== null) {
+        if (composer !== null && (cur === composer || cur.contains(composer))) break
+        range.push(cur)
+        cur = walker.nextNode()
+      }
+      // The newest answer is the last text-bearing element (not a trigger row).
+      let answerIdx = -1
+      for (let i = range.length - 1; i >= 0; i -= 1) {
+        const candidate = range[i]
+        if (candidate.querySelector('[data-edit-send]')) continue
+        if ((candidate.textContent || '').trim().length > 20) { answerIdx = i; break }
+      }
+      const kept = new Set()
+      if (answerIdx >= 0) {
+        let el2 = range[answerIdx]
+        kept.add(el2)
+        while (el2 !== null && el2.parentElement !== null) {
+          el2 = el2.parentElement
+          kept.add(el2)
+        }
+      }
+      for (const item of range) {
+        if (item.querySelector('[data-edit-send]')) {
+          let k = item
+          kept.add(item)
+          while (k !== null && k.parentElement !== null) { k = k.parentElement; kept.add(k) }
+          continue
+        }
+        if (kept.has(item)) continue
+        let protectsKept = false
+        for (const k of kept) { if (item.contains(k)) { protectsKept = true; break } }
+        if (protectsKept) continue
+        item.style.display = 'none'
+      }
     }
 
     /** Whether another trigger row follows `el` in document order (not last). */
@@ -505,9 +456,7 @@ window.__ModuleLoader__.load({
             ? root.parentElement.querySelector('[data-edit-send-replacement]')
             : null
           if (inserted === null) inserted = showReplacementText(root, entry.text || '')
-          scheduleEditScreen(root, inserted, nodes, () => {
-            if (onFail !== undefined) onFail(`diag: edit marker not found; ${describeDom(root)}`)
-          })
+          applyEditScreen(root)
           // Safety net: React re-renders may wipe the replacement; keep the
           // question visible at all times.
           window.setTimeout(() => {
@@ -517,9 +466,9 @@ window.__ModuleLoader__.load({
               ? root2.parentElement.querySelector('[data-edit-send-replacement]')
               : null
             if (cur === null || !cur.isConnected || cur.style.display === 'none') {
-              const fresh = showReplacementText(root2, entry.text || '')
-              hideRange(fresh, findNextTriggerRow(fresh), composerElement())
+              showReplacementText(root2, entry.text || '')
             }
+            applyEditScreen(root2)
           }, 4000)
         }
       }
