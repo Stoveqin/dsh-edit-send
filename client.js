@@ -324,6 +324,32 @@ window.__ModuleLoader__.load({
       return found === null ? { error: '无法定位这条消息' } : found
     }
 
+    /** Resolve the question that opened this turn (data-driven, no DOM guessing). */
+    function resolveTurnQuestion(nodes, turn) {
+      try {
+        const users = collectUserNodes(nodes)
+        let best = null
+        for (const node of users) {
+          const location = node.location
+          if (location === null || typeof location !== 'object') continue
+          if (location.kind !== 'step' && location.kind !== 'turn') continue
+          if (location.turn.turn !== turn) continue
+          const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
+          if (best === null || seq < best.seq) {
+            best = { messageId: String(node.data.messageId), text: nodeText(node), seq }
+        }
+        }
+        if (best !== null) return best
+        // Fallback: the earliest user node still visible in the window.
+        const fallback = collectUserNodes(nodes)
+          .map(node => ({ messageId: String(node.data.messageId), text: nodeText(node), seq: typeof node.anchorSeq === 'number' ? node.anchorSeq : 0 }))
+          .sort((left, right) => left.seq - right.seq)[0]
+        return fallback === undefined ? { error: '找不到该回合的问题' } : fallback
+      } catch (error) {
+        return { error: '解析回合失败' }
+      }
+    }
+
     /* ------------------------------------------------------------------ *
      * Styles
      * ------------------------------------------------------------------ */
@@ -366,28 +392,27 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** One delete row inside a sent user message bubble. */
-    function DeleteRow(props) {
+    /** One delete row in a completed Turn's tail area. */
+    function DeleteTail(props) {
       const [confirming, setConfirming] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState('')
-      const rootRef = React.useRef(null)
-
       const nodes = (() => {
         try {
           return typeof props.useChat === 'function' ? props.useChat(snapshot => snapshot.nodes) : null
-        } catch (clickError) {
+        } catch (error) {
           return null
         }
       })()
+      const turn = props.turn
 
       async function doDelete() {
         const remove = props.remove
-        if (typeof remove !== 'function') {
+        if (typeof remove !== 'function' || turn === undefined) {
           setError('命令不可用')
           return
         }
-        const target = resolveTarget(nodes, rootRef.current)
+        const target = resolveTurnQuestion(nodes, turn)
         if (target.error !== undefined) {
           setError(target.error)
           return
@@ -397,15 +422,14 @@ window.__ModuleLoader__.load({
         let result
         try {
           result = await remove(target.messageId)
-        } catch (clickError) {
-          result = { ok: false, error: String(clickError) }
+        } catch (error) {
+          result = { ok: false, error: String(error) }
         }
         setBusy(false)
         if (!result || result.ok !== true) {
           setError((result && result.error) || '删除失败')
           return
         }
-        // Screen follows immediately; persistence keeps it across restarts.
         try {
           if (currentSessionId !== null) {
             const state = loadState(currentSessionId)
@@ -413,42 +437,37 @@ window.__ModuleLoader__.load({
             saveState(currentSessionId, state)
           }
           hideDeletedByText(target.text)
-        } catch (clickError) {
+        } catch (error) {
           // Screen update failed; model history already changed.
         }
         setConfirming(false)
       }
 
       if (confirming) {
-        return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': 'confirm' }, [
+        return h('div', { style: rowStyle, 'data-edit-send': 'confirm' }, [
           h('button', {
             type: 'button',
-            key: 'yes',
             style: dangerButton,
             disabled: busy,
             onClick: () => { void doDelete() },
           }, label(props.t, 'confirmDelete', '确认删除')),
           h('button', {
             type: 'button',
-            key: 'no',
             style: baseButton,
             disabled: busy,
             onClick: () => { setConfirming(false) },
           }, label(props.t, 'cancel', '取消')),
-          error === '' ? null : h('span', {
-            key: 'err',
-            style: { color: 'var(--dsw-alias-state-error-primary)' },
-          }, error),
+          error === '' ? null : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
         ])
       }
 
-      return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': 'idle' },
+      return h('div', { style: rowStyle, 'data-edit-send': 'idle' },
         h('button', {
           type: 'button',
           style: baseButton,
           disabled: busy,
           onClick: () => { setConfirming(true) },
-        }, label(props.t, 'trigger', '删除')))
+        }, label(props.t, 'trigger', '删除此问答')))
     }
 
     /* ------------------------------------------------------------------ *
@@ -467,16 +486,13 @@ window.__ModuleLoader__.load({
           // Dictionaries are optional: labels have fallbacks.
         }
 
-        ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
-          name: 'conversation.chat.user.before',
+        // The turnTail seat is a LIST seat: multiple plugins coexist here
+        // without election conflicts (unlike the user.before chain seat).
+        ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+          name: 'conversation.chat.turnTail',
+          id: 'dsh-edit-send-delete',
+          order: 10,
           locale: 'editSend',
-          select: (owner) => {
-            try {
-              return owner !== null && typeof owner === 'object' && owner.kind === 'user' ? {} : null
-            } catch (error) {
-              return null
-            }
-          },
           inject: (sessionId) => {
             currentSessionId = typeof sessionId === 'string' ? sessionId : null
             ensureObserver()
@@ -500,7 +516,7 @@ window.__ModuleLoader__.load({
               },
             }
           },
-        }, DeleteRow))
+        }, DeleteTail))
       },
     }
   },
