@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "dsh-edit-send",
   "version": "1.3.0",
   "private": true,
@@ -25,4 +25,3 @@
     }
   }
 }
-
