@@ -1,6 +1,6 @@
 {
   "name": "dsh-edit-send",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Edit or delete already-sent user messages; edits and deletions rewrite the model-visible history through Session surface replacement.",

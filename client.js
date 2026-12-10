@@ -1,419 +1,506 @@
 /**
- * Client half of the dsh-edit-send bundle: a "Delete ▾" row beside every
- * sent user message. Clicking it asks for confirmation, then removes that
- * question together with its answer from model history (Host command) and
- * hides the Q&A on screen — including its entry in the right navigation
- * rail. Screen state persists across restarts.
+ * Client half of the dsh-edit-send bundle.
+ *
+ * A "删除" button is rendered inside every sent user message bubble through
+ * Chat's own `conversation.chat.user.before` chain seat. Clicking it asks for
+ * confirmation, then removes that question together with its answer from
+ * model history (via the Host `/deluser` command) and hides the Q&A on screen
+ * — including its entry in the right navigation rail.
+ *
+ * The React component is deliberately trivial: it only renders the button and
+ * tracks the confirm/cancel mode. Every DOM operation and all persistence live
+ * in plain module-level functions, outside React, and each is wrapped so a
+ * failure can never blank the seat.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-edit-send',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState, useRef } = React
 
-    /** Dictionary namespace owned by this plugin. */
-    const NS = 'editSend'
+    /** Storage key prefix per session. */
+    const KEY_PREFIX = 'dsh-edit-send:'
 
-    const zh = {
-      trigger: '删除 ▾',
-      confirmDelete: '确认删除问答',
-      cancel: '取消',
-      deleteFailed: '删除失败',
-      deletedPlaceholder: '此问答已删除（模型历史中已移除）',
-    }
+    /** The session currently bound to this seat (set by inject). */
+    let currentSessionId = null
 
-    const en = {
-      trigger: 'Delete ▾',
-      confirmDelete: 'Confirm delete Q&A',
-      cancel: 'Cancel',
-      deleteFailed: 'Delete failed',
-      deletedPlaceholder: 'This Q&A was deleted (removed from model history)',
-    }
+    /* ------------------------------------------------------------------ *
+     * Persisted screen state (browser local storage)
+     * ------------------------------------------------------------------ */
 
-    /** Read the persisted per-session screen state (survives a restart). */
     function loadState(sessionId) {
       try {
-        const raw = localStorage.getItem(`dsh-edit-send:${sessionId}`)
+        if (typeof localStorage === 'undefined' || sessionId === null) return {}
+        const raw = localStorage.getItem(KEY_PREFIX + sessionId)
         if (raw === null) return {}
         const parsed = JSON.parse(raw)
         return parsed !== null && typeof parsed === 'object' ? parsed : {}
-      } catch {
+      } catch (error) {
         return {}
       }
     }
 
-    /** Persist the screen state so the modified view survives a restart. */
     function saveState(sessionId, state) {
       try {
-        localStorage.setItem(`dsh-edit-send:${sessionId}`, JSON.stringify(state))
-      } catch {
+        if (typeof localStorage === 'undefined' || sessionId === null) return
+        localStorage.setItem(KEY_PREFIX + sessionId, JSON.stringify(state))
+      } catch (error) {
         // Storage unavailable: the delete still applies to model history.
       }
     }
 
-    /** Read candidate texts rendered after this row, climbing ancestors. */
-    function bubbleTextsFromDom(root) {
-      let el = root
-      for (let level = 0; level < 3; level += 1) {
-        if (el === null) return []
-        const texts = []
-        let sib = el.nextElementSibling
-        while (sib !== null && texts.length < 6) {
-          const text = (sib.textContent || '').trim()
-          if (text !== '') texts.push(text)
-          sib = sib.nextElementSibling
-        }
-        if (texts.length > 0) return texts
-        el = el.parentElement
-      }
-      return []
-    }
+    /* ------------------------------------------------------------------ *
+     * Plain DOM helpers
+     * ------------------------------------------------------------------ */
 
-    /** Whether a node's text exactly matches a DOM candidate. */
-    function textMatches(nodeText, candidate) {
-      if (nodeText === candidate) return true
-      const norm = (value) => value.replace(/\s+/g, ' ').trim()
-      return norm(nodeText) !== '' && norm(nodeText) === norm(candidate)
-    }
-
-    /** Collect user-kind nodes from the Chat node store (Map-like or plain). */
-    function collectUserNodes(store) {
-      if (store !== null && typeof store === 'object' && typeof store.values === 'function') {
-        return store.values().filter(node => node !== null && typeof node === 'object' && node.kind === 'user')
-      }
-      const out = []
-      for (const key of Object.keys(store || {})) {
-        const node = store[key]
-        if (node !== null && typeof node === 'object' && node.kind === 'user') out.push(node)
-      }
-      return out
-    }
-
-    /** Find the Chat user node whose text matches the bubble; latest wins. */
-    function findUserNode(nodes, texts) {
-      let found = null
-      for (const text of texts) {
-        for (const node of collectUserNodes(nodes)) {
-          const data = node.data
-          if (data === null || typeof data !== 'object') continue
-          const nodeText = (data.content || [])
-            .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
-            .map(block => block.text)
-            .join('')
-          if (!textMatches(nodeText, text)) continue
-          const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
-          if (found === null || seq > found.seq) {
-            found = { messageId: String(data.messageId), text: nodeText, seq }
-          }
-        }
-      }
-      return found
-    }
-
-    /** Resolve and return the message this row belongs to, or a diagnostic. */
-    function resolveTarget(nodes, rootRef) {
-      const texts = bubbleTextsFromDom(rootRef.current)
-      if (texts.length === 0) {
-        return { diagnostic: 'resolve-failed: no DOM text near the row' }
-      }
-      const found = findUserNode(nodes, texts)
-      if (found === null) {
-        return { diagnostic: `resolve-failed: dom text "${texts[0].slice(0, 40)}…" matched no user node` }
-      }
-      return found
+    function norm(value) {
+      return String(value === undefined || value === null ? '' : value).replace(/\s+/g, ' ').trim()
     }
 
     /** The composer input element; multiple strategies, never trust one. */
     function composerElement() {
       try {
-        const all = document.querySelectorAll('textarea')
-        if (all.length > 0) return all[all.length - 1]
+        const areas = document.querySelectorAll('textarea')
+        if (areas.length > 0) return areas[areas.length - 1]
         const editable = document.querySelector('[contenteditable="true"]')
         if (editable !== null) return editable
         return document.querySelector('[role="textbox"]')
-      } catch {
+      } catch (error) {
         return null
       }
     }
 
-    /**
-     * Hide every element after `start` that precedes `boundary` in document
-     * order. `noHide` (the composer) is an absolute stop. With no boundary,
-     * halts at the next trigger row so only the targeted Q&A hides.
-     */
-    function hideRange(start, boundary, noHide) {
-      let walker = null
+    /** All elements in document order starting after `start` (exclusive). */
+    function elementsAfter(start) {
+      const out = []
       try {
-        walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
-      } catch {
-        return []
-      }
-      let el = walker.currentNode
-      while (el !== null && el !== start) el = walker.nextNode()
-      if (el === null) return []
-      const hide = []
-      let cur = walker.nextNode()
-      while (cur !== null) {
-        if (noHide !== null && (cur === noHide || cur.contains(noHide))) break
-        if (cur.querySelector('textarea')) break
-        if (boundary === null && cur.querySelector('[data-edit-send]')) break
-        if (boundary !== null) {
-          if (cur === boundary || cur.contains(boundary)) {
-            cur = walker.nextNode()
-            continue
-          }
-          if (afterPosition(boundary, cur)) break
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
+        let node = walker.currentNode
+        while (node !== null && node !== start) node = walker.nextNode()
+        if (node === null) return out
+        let next = walker.nextNode()
+        while (next !== null) {
+          out.push(next)
+          next = walker.nextNode()
         }
-        hide.push(cur)
-        if (hide.length >= 200) break
-        cur = walker.nextNode()
+      } catch (error) {
+        return out
       }
-      hide.forEach(node => { node.style.display = 'none' })
-      return hide
+      return out
     }
 
-    /** Whether `cur` follows `boundary` in document order. */
-    function afterPosition(boundary, cur) {
+    /** The smallest element whose text equals/contains `text` (outside our rows). */
+    function findBubble(text) {
+      const needle = norm(text)
+      if (needle === '' || needle.length < 3) return null
+      let best = null
+      let bestLen = Infinity
       try {
-        return !!(boundary.compareDocumentPosition(cur) & Node.DOCUMENT_POSITION_FOLLOWING)
-      } catch {
-        return true
-      }
-    }
-
-    /** The next message's trigger row (the delete boundary). */
-    function findNextTriggerRow(start) {
-      let walker = null
-      try {
-        walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
-      } catch {
+        for (const el of document.querySelectorAll('*')) {
+          if (el.nodeType !== 1) continue
+          if (el.querySelector('[data-edit-send]')) continue
+          if (el.querySelector('textarea')) continue
+          const own = norm(el.textContent)
+          if (own === '' || own.length > 400) continue
+          if (own.indexOf(needle) === -1) continue
+          if (own.length < bestLen) {
+            best = el
+            bestLen = own.length
+          }
+        }
+      } catch (error) {
         return null
       }
-      let el = walker.currentNode
-      while (el !== null && el !== start) el = walker.nextNode()
-      if (el === null) return null
-      let cur = walker.nextNode()
-      while (cur !== null) {
-        if (cur.querySelector('textarea')) return null
-        if (cur !== start && cur.querySelector('[data-edit-send]')) return cur
-        cur = walker.nextNode()
+      return best
+    }
+
+    /** The next message's trigger row at or after document position of `el`. */
+    function nextTriggerRowAfter(el) {
+      try {
+        const rows = document.querySelectorAll('[data-edit-send]')
+        for (const row of rows) {
+          if (row === el || (el !== null && el.contains(row))) continue
+          if (el === null) return row
+          if (el.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) return row
+        }
+      } catch (error) {
+        return null
       }
       return null
     }
 
-    /** Hide navigation-rail items that display a question's text (right rail). */
-    function hideRailByText(questionText) {
-      if (questionText === '') return
-      const norm = (value) => value.replace(/\s+/g, ' ').trim()
-      const full = norm(questionText)
-      if (full === '') return
-      const needles = [full.slice(0, 30), full.slice(0, 20), full.slice(0, 12), full.slice(0, 8)]
+    /**
+     * Hide every element after `start` until `boundary` (exclusive). The
+     * composer (`noHide`) is an absolute stop; without a boundary the walk
+     * stops at the next trigger row so only the targeted Q&A hides.
+     */
+    function hideBetween(start, boundary, noHide) {
+      try {
+        const list = elementsAfter(start)
+        for (const el of list) {
+          if (noHide !== null && (el === noHide || el.contains(noHide))) return
+          if (el.querySelector('textarea')) return
+          if (boundary === null) {
+            if (el.querySelector('[data-edit-send]')) return
+          } else if (el === boundary || el.contains(boundary)) {
+            continue
+          } else {
+            try {
+              if (boundary.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) return
+            } catch (error) {
+              return
+            }
+          }
+          el.style.display = 'none'
+        }
+      } catch (error) {
+        // Never let hiding throw into React.
+      }
+    }
+
+    /** Hide right-rail entries previewing this question's text. */
+    function hideRail(text) {
+      const needle = norm(text)
+      if (needle === '') return
+      const shorter = [needle.slice(0, 30), needle.slice(0, 18), needle.slice(0, 10), needle.slice(0, 6)]
         .filter(value => value !== '')
       try {
         for (const el of document.querySelectorAll('*')) {
           if (el.nodeType !== 1) continue
-          if (el.querySelector('[data-edit-send]')) continue // in the conversation flow
+          if (el.querySelector('[data-edit-send]')) continue
           if (el.querySelector('textarea')) continue
-          const text = norm(el.textContent || '')
-          if (text.length === 0 || text.length > 500) continue // compact previews
-          if (!needles.some(needle => text.indexOf(needle) !== -1)) continue
+          const own = norm(el.textContent)
+          if (own === '' || own.length > 400) continue
+          if (!shorter.some(piece => own.indexOf(piece) !== -1)) continue
           el.style.display = 'none'
         }
-      } catch {
+      } catch (error) {
         // ignore
       }
     }
 
-    /**
-     * Reapply the persisted deleted state for one message: hide the stale
-     * conversation content and the matching navigation-rail item. Runs after
-     * every React re-render (observer) and right after a delete succeeds.
-     */
-    function applyDeleted(sid, nodes, rootRef) {
-      const target = resolveTarget(nodes, rootRef)
-      if (target.diagnostic !== undefined) return
-      const state = loadState(sid)
-      const entry = state[target.messageId]
-      if (entry === undefined || entry.status !== 'deleted') return
-      const root = rootRef.current
-      if (root === null) return
-      const visible = bubbleTextsFromDom(root)
-      if (visible.length > 0) {
-        hideRange(root, findNextTriggerRow(root), composerElement())
+    /** Hide one deleted Q&A on screen, found by its question text. */
+    function hideDeletedByText(text) {
+      try {
+        const bubble = findBubble(text)
+        if (bubble !== null) {
+          hideBetween(bubble, nextTriggerRowAfter(bubble), composerElement())
+        }
+        hideRail(text)
+      } catch (error) {
+        // ignore
       }
-      hideRailByText(entry.oldText || '')
     }
 
-    /** The registered re-appliers, one per mounted row. */
-    const reappliers = new Set()
+    /** Reapply every persisted deletion of this session. */
+    function restoreAll() {
+      try {
+        const state = loadState(currentSessionId)
+        for (const messageId of Object.keys(state)) {
+          const entry = state[messageId]
+          if (entry === null || typeof entry !== 'object') continue
+          if (entry.status !== 'deleted') continue
+          hideDeletedByText(entry.oldText || '')
+        }
+      } catch (error) {
+        // ignore
+      }
+    }
+
+    /** Schedule work safely, whichever timer source is available. */
+    function defer(fn, ms) {
+      try {
+        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+          window.setTimeout(fn, ms)
+          return
+        }
+      } catch (error) {
+        // fall through to the global timer
+      }
+      try {
+        if (typeof setTimeout === 'function') setTimeout(fn, ms)
+      } catch (error) {
+        // no timer available; the work simply does not run
+      }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Reapply on every React re-render (DOM surgery is wiped by re-renders)
+     * ------------------------------------------------------------------ */
+
     let observer = null
     let observerTimer = null
 
-    /** Watch React re-renders and reapply every row's screen state. */
     function ensureObserver() {
       if (observer !== null) return
-      observer = new MutationObserver(() => {
-        if (observerTimer !== null) return
-        observerTimer = window.setTimeout(() => {
-          observerTimer = null
-          for (const apply of reappliers) {
-            try { apply() } catch (error) { /* ignore */ }
-          }
-        }, 250)
-      })
       try {
+        observer = new MutationObserver(() => {
+          if (observerTimer !== null) return
+          observerTimer = 1
+          defer(() => {
+            observerTimer = null
+            restoreAll()
+          }, 300)
+        })
         observer.observe(document.body, { childList: true, subtree: true })
       } catch (error) {
         observer = null
       }
     }
 
+    /* ------------------------------------------------------------------ *
+     * Chat node store helpers (used to resolve the clicked message)
+     * ------------------------------------------------------------------ */
+
+    function collectUserNodes(store) {
+      try {
+        if (store !== null && typeof store === 'object' && typeof store.values === 'function') {
+          return store.values().filter(node => node !== null && typeof node === 'object' && node.kind === 'user')
+        }
+        const out = []
+        for (const key of Object.keys(store || {})) {
+          const node = store[key]
+          if (node !== null && typeof node === 'object' && node.kind === 'user') out.push(node)
+        }
+        return out
+      } catch (error) {
+        return []
+      }
+    }
+
+    function nodeText(node) {
+      try {
+        return (node.data.content || [])
+          .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
+          .map(block => block.text)
+          .join('')
+      } catch (error) {
+        return ''
+      }
+    }
+
+    /** Candidate texts rendered after the row (the bubble itself). */
+    function bubbleTexts(root) {
+      const texts = []
+      try {
+        let el = root
+        for (let level = 0; level < 3; level += 1) {
+          if (el === null) break
+          texts.length = 0
+          let sib = el.nextElementSibling
+          while (sib !== null && texts.length < 6) {
+            const text = (sib.textContent || '').trim()
+            if (text !== '') texts.push(text)
+            sib = sib.nextElementSibling
+          }
+          if (texts.length > 0) return texts
+          el = el.parentElement
+        }
+      } catch (error) {
+        return texts
+      }
+      return texts
+    }
+
+    /** Resolve the message this row belongs to. */
+    function resolveTarget(nodes, root) {
+      const texts = bubbleTexts(root)
+      if (texts.length === 0) return { error: '未找到消息文本' }
+      let found = null
+      try {
+        for (const text of texts) {
+          for (const node of collectUserNodes(nodes)) {
+            const text2 = nodeText(node)
+            if (norm(text2) === '' || norm(text2) !== norm(text)) continue
+            const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
+            if (found === null || seq > found.seq) {
+              found = { messageId: String(node.data.messageId), text: text2, seq }
+            }
+          }
+        }
+      } catch (error) {
+        return { error: '匹配消息失败' }
+      }
+      return found === null ? { error: '无法定位这条消息' } : found
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Styles
+     * ------------------------------------------------------------------ */
+
     const rowStyle = {
       display: 'flex',
       alignItems: 'center',
-      gap: 8,
+      gap: 6,
       padding: '2px 0',
+      margin: '2px 0',
       fontSize: 12,
-      color: 'var(--dsw-alias-label-secondary)',
+      lineHeight: '18px',
     }
 
-    const buttonStyle = (danger) => ({
+    const baseButton = {
       fontSize: 12,
-      lineHeight: '20px',
-      padding: '0 10px',
-      borderRadius: 6,
-      border: 'none',
-      background: 'transparent',
-      color: danger ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)',
+      lineHeight: '18px',
+      padding: '1px 8px',
+      borderRadius: 4,
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--dsw-alias-bg-layer-1)',
+      color: 'var(--dsw-alias-label-secondary)',
       cursor: 'pointer',
-      textDecoration: 'none',
-    })
+      fontFamily: 'inherit',
+    }
 
-    /** One Delete row beside a sent user message. */
-    function ActionsRow(props) {
-      const t = props.t
-      const remove = props.remove
-      const nodes = typeof props.useChat === 'function'
-        ? props.useChat(snapshot => snapshot.nodes)
-        : {}
-      const [mode, setMode] = useState('collapsed')
-      const [busy, setBusy] = useState(false)
-      const [error, setError] = useState(null)
-      const rootRef = useRef(null)
-      const [nodesReady, setNodesReady] = useState(false)
+    const dangerButton = {
+      ...baseButton,
+      border: '1px solid var(--dsw-alias-state-error-primary)',
+      color: 'var(--dsw-alias-state-error-primary)',
+    }
 
-      React.useEffect(() => {
-        if (collectUserNodes(nodes).length > 0) setNodesReady(true)
-      }, [nodes])
+    /** Locale lookup with a guaranteed fallback label. */
+    function label(t, key, fallback) {
+      try {
+        const value = typeof t === 'function' ? t(key) : null
+        return typeof value === 'string' && value !== '' ? value : fallback
+      } catch (error) {
+        return fallback
+      }
+    }
 
-      // Register this row's screen-state re-applier for deleted Q&As.
-      React.useEffect(() => {
-        if (!nodesReady) return undefined
-        const sid = typeof props.sessionId === 'string' ? props.sessionId : null
-        if (sid === null) return undefined
-        // Prune entries for messages that no longer exist in this window.
-        const state = loadState(sid)
-        const live = {}
-        for (const node of collectUserNodes(nodes)) {
-          const data = node.data
-          if (data !== null && typeof data !== 'object') continue
-          live[String(data.messageId)] = true
+    /** One delete row inside a sent user message bubble. */
+    function DeleteRow(props) {
+      const [confirming, setConfirming] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const rootRef = React.useRef(null)
+
+      const nodes = (() => {
+        try {
+          return typeof props.useChat === 'function' ? props.useChat(snapshot => snapshot.nodes) : null
+        } catch (clickError) {
+          return null
         }
-        const pruned = {}
-        for (const key of Object.keys(state)) {
-          if (live[key]) pruned[key] = state[key]
-        }
-        saveState(sid, pruned)
-        const apply = () => applyDeleted(sid, nodes, rootRef)
-        reappliers.add(apply)
-        ensureObserver()
-        apply()
-        return () => { reappliers.delete(apply) }
-      }, [nodesReady, nodes])
+      })()
 
-      async function runDelete() {
-        if (remove === undefined) {
-          setError(t('deleteFailed'))
+      async function doDelete() {
+        const remove = props.remove
+        if (typeof remove !== 'function') {
+          setError('命令不可用')
           return
         }
-        const target = resolveTarget(nodes, rootRef)
-        if (target.diagnostic !== undefined) {
-          setError(target.diagnostic)
+        const target = resolveTarget(nodes, rootRef.current)
+        if (target.error !== undefined) {
+          setError(target.error)
           return
         }
         setBusy(true)
-        setError(null)
-        const result = await remove(target.messageId)
+        setError('')
+        let result
+        try {
+          result = await remove(target.messageId)
+        } catch (clickError) {
+          result = { ok: false, error: String(clickError) }
+        }
         setBusy(false)
-        if (!result.ok) {
-          setError(result.error || t('deleteFailed'))
+        if (!result || result.ok !== true) {
+          setError((result && result.error) || '删除失败')
           return
         }
-        // The screen follows the delete: persist the state and reapply now;
-        // the observer keeps it applied across React re-renders.
-        setMode('collapsed')
-        const sid = typeof props.sessionId === 'string' ? props.sessionId : null
-        if (sid !== null) {
-          const state = loadState(sid)
-          state[target.messageId] = { status: 'deleted', oldText: target.text }
-          saveState(sid, state)
-          applyDeleted(sid, nodes, rootRef)
+        // Screen follows immediately; persistence keeps it across restarts.
+        try {
+          if (currentSessionId !== null) {
+            const state = loadState(currentSessionId)
+            state[target.messageId] = { status: 'deleted', oldText: target.text }
+            saveState(currentSessionId, state)
+          }
+          hideDeletedByText(target.text)
+        } catch (clickError) {
+          // Screen update failed; model history already changed.
         }
+        setConfirming(false)
       }
 
-      if (mode === 'confirm') {
-        return h('div', { ref: rootRef, style: rowStyle }, [
+      if (confirming) {
+        return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': 'confirm' }, [
           h('button', {
             type: 'button',
-            style: buttonStyle(true),
+            key: 'yes',
+            style: dangerButton,
             disabled: busy,
-            onClick: () => { void runDelete() },
-          }, t('confirmDelete')),
+            onClick: () => { void doDelete() },
+          }, label(props.t, 'confirmDelete', '确认删除')),
           h('button', {
             type: 'button',
-            style: buttonStyle(false),
+            key: 'no',
+            style: baseButton,
             disabled: busy,
-            onClick: () => { setMode('collapsed') },
-          }, t('cancel')),
-          error === null ? null : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
+            onClick: () => { setConfirming(false) },
+          }, label(props.t, 'cancel', '取消')),
+          error === '' ? null : h('span', {
+            key: 'err',
+            style: { color: 'var(--dsw-alias-state-error-primary)' },
+          }, error),
         ])
       }
 
-      return h('div', {
-        ref: rootRef,
-        style: rowStyle,
-        'data-edit-send': 'sent',
-      }, h('button', {
-        type: 'button',
-        style: buttonStyle(false),
-        disabled: busy,
-        onClick: () => { setMode('confirm') },
-      }, t('trigger')))
+      return h('div', { ref: rootRef, style: rowStyle, 'data-edit-send': 'idle' },
+        h('button', {
+          type: 'button',
+          style: baseButton,
+          disabled: busy,
+          onClick: () => { setConfirming(true) },
+        }, label(props.t, 'trigger', '删除')))
     }
+
+    /* ------------------------------------------------------------------ *
+     * Plugin body
+     * ------------------------------------------------------------------ */
 
     return {
       inject: ['slots', 'locale', 'remote', 'remote.commands'],
       apply(ctx) {
-        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'edit-send: dictionaries')
+        try {
+          ctx.effect(() => ctx.locale.register('editSend', {
+            zh: { trigger: '删除', confirmDelete: '确认删除', cancel: '取消' },
+            en: { trigger: 'Delete', confirmDelete: 'Confirm delete', cancel: 'Cancel' },
+          }), 'edit-send: dictionaries')
+        } catch (error) {
+          // Dictionaries are optional: labels have fallbacks.
+        }
+
         ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
           name: 'conversation.chat.user.before',
-          locale: NS,
-          select: (owner) => (owner !== null && typeof owner === 'object'
-            && (owner.kind === 'user' || owner.kind === 'steering')) ? {} : null,
-          inject: (sessionId) => ({
-            remove: async (messageId) => {
-              const result = await ctx.remote.commands.execute(sessionId, `/deluser ${messageId}`, [])
-              if (result === undefined || result.ok === false) {
-                return { ok: false, error: (result && result.error && result.error.message) || 'delete command failed' }
-              }
-              const outcome = result.value && result.value.result
-              if (outcome === undefined) return { ok: false, error: 'delete command failed' }
-              if (outcome.kind === 'error') return { ok: false, error: outcome.text || 'delete failed' }
-              return { ok: true }
-            },
-          }),
-        }, ActionsRow))
+          locale: 'editSend',
+          select: (owner) => {
+            try {
+              return owner !== null && typeof owner === 'object' && owner.kind === 'user' ? {} : null
+            } catch (error) {
+              return null
+            }
+          },
+          inject: (sessionId) => {
+            currentSessionId = typeof sessionId === 'string' ? sessionId : null
+            ensureObserver()
+            // Reapply persisted deletions for the session being opened.
+            defer(restoreAll, 0)
+            defer(restoreAll, 1500)
+            return {
+              remove: async (messageId) => {
+                try {
+                  const reply = await ctx.remote.commands.execute(sessionId, `/deluser ${messageId}`, [])
+                  if (!reply || reply.ok === false) {
+                    return { ok: false, error: (reply && reply.error && reply.error.message) || '命令执行失败' }
+                  }
+                  const outcome = reply.value && reply.value.result
+                  if (!outcome) return { ok: false, error: '命令无返回' }
+                  if (outcome.kind === 'error') return { ok: false, error: outcome.text || '删除失败' }
+                  return { ok: true }
+                } catch (error) {
+                  return { ok: false, error: String(error) }
+                }
+              },
+            }
+          },
+        }, DeleteRow))
       },
     }
   },
