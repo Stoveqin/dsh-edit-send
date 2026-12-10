@@ -240,7 +240,9 @@ window.__ModuleLoader__.load({
           parts.push(`[data-chat-turn="${turn}"]{display:none!important}`)
           const index = ladder.indexOf(turn)
           if (index !== -1) {
-            parts.push(`nav[aria-label] button[data-index="${index}"]{display:none!important}`)
+            // nav > scroller > marks > button[data-index], the Turn rail's own
+            // structure; nothing else in the shell matches this shape.
+            parts.push(`nav[aria-label] > div > div > button[data-index="${index}"]{display:none!important}`)
           }
         }
         return parts.join('\n')
