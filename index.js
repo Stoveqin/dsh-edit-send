@@ -2,26 +2,19 @@
  * Host half of the edit-send bundle.
  *
  * Sent user messages are durable `user/message` events on the Session surface.
- * Editing and deleting them appends a surface replacement over the original
- * node: an edit rewrites the model-visible text and then submits the corrected
- * text as a new turn so the model answers it again; a deletion replaces the
- * question plus its whole reply chain with an empty synthetic context message,
- * so the exchange disappears from model history while the append-only log
- * keeps the original.
+ * Deleting them appends a surface replacement over the question plus its whole
+ * reply chain (the answer and any tool results), so the exchange disappears
+ * from model history while the append-only log keeps the original.
  *
- * One operation serves three callers: the `/edituser` and `/deluser` slash
- * commands (typed in the composer or dispatched by the plugin UI) and the
- * `edit_message` agent tool.
+ * One operation serves three callers: the `/deluser` slash command (typed in
+ * the composer or dispatched by the plugin UI) and the `delete_message` agent
+ * tool.
  */
-import { randomUUID } from 'node:crypto'
-
 export const name = 'edit-send'
 
 /** Services the Host half reads: the tool registry and the command registry. */
 export const inject = ['tools', 'commands']
 
-/** Decoded replacement text ceiling (UTF-8 bytes). */
-const MAX_TEXT_BYTES = 64 * 1024
 /** Message id length ceiling. */
 const MAX_MESSAGE_ID_LENGTH = 128
 
@@ -88,22 +81,6 @@ function replyChainEnd(session, anchor) {
   return nodes[nodes.length - 1] ?? anchor.seq
 }
 
-/** Outcome shared by every caller of the edit operation. */
-function editUserMessage(agent, messageId, text) {
-  const session = agent.session
-  const anchor = findUserMessage(session, messageId)
-  if (anchor === undefined) {
-    return { ok: false, error: `No sent user message with id ${messageId}` }
-  }
-  const originalSeq = anchorSeqOf(anchor)
-  // Replace ONLY this question's node: every other exchange stays in model
-  // history untouched. The corrected question is then sent as a new human
-  // message, which Chat renders with its answer right below.
-  replaceUserMessage(session, anchor, anchor.seq, [], { edited: true, originalSeq })
-  reanswer(agent, text)
-  return { ok: true, originalSeq }
-}
-
 /**
  * Outcome shared by every caller of the delete operation: the replacement
  * range extends over the whole reply chain (the answer and any tool results
@@ -122,102 +99,56 @@ function deleteUserMessage(agent, messageId) {
   return { ok: true, originalSeq }
 }
 
-/** Send the corrected question as a new human message so it renders natively. */
-function reanswer(agent, text) {
-  try {
-    agent.followup({
-      id: randomUUID(),
-      role: 'user',
-      content: [{ type: 'text', text }],
-      source: { kind: 'user' },
-    })
-  } catch {
-    // A disposed agent cannot start the follow-up; the edit itself stands.
-  }
-}
-
-/** Validate one command argument pair. */
-function parseTarget(rawInput, action) {
+/** Validate the /deluser argument pair. */
+function parseTarget(rawInput) {
   const parts = rawInput.split(/[ \t]+/).filter(part => part.length > 0)
   const messageId = parts[0]
-  const usage = `usage: /${action} <messageId>${action === 'edituser' ? ' <base64 text>' : ''}`
-  if (messageId === undefined || messageId.length > MAX_MESSAGE_ID_LENGTH) return { error: usage }
-  if (action === 'edituser') {
-    if (parts.length < 2) return { error: 'usage: /edituser <messageId> <base64 text>' }
-    const text = Buffer.from(parts[1], 'base64').toString('utf8')
-    if (text.trim().length === 0) return { error: '/edituser text must not be blank' }
-    if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
-      return { error: `/edituser text exceeds ${MAX_TEXT_BYTES} bytes` }
-    }
-    return { messageId, text }
+  if (messageId === undefined || messageId.length > MAX_MESSAGE_ID_LENGTH) {
+    return { error: 'usage: /deluser <messageId>' }
   }
   return { messageId }
 }
 
-/** Apply one parsed command against the invoking agent's session (silent success). */
-function applyCommand(invocation, action, rawInput) {
-  const parsed = parseTarget(rawInput, action)
+/** Apply one parsed command against the invoking agent's session. */
+function applyCommand(invocation, rawInput) {
+  const parsed = parseTarget(rawInput)
   if (parsed.error !== undefined) return { kind: 'error', text: parsed.error }
-  if (action === 'edituser') {
-    const result = editUserMessage(invocation.agent, parsed.messageId, parsed.text)
-    if (!result.ok) return { kind: 'error', text: result.error }
-    return { kind: 'success' }
-  }
   const result = deleteUserMessage(invocation.agent, parsed.messageId)
   if (!result.ok) return { kind: 'error', text: result.error }
   return { kind: 'success' }
 }
 
 /**
- * Register the slash commands and the agent tool.
+ * Register the slash command and the agent tool.
  * @param ctx - Host loader context.
  */
 export function apply(ctx) {
   ctx.effect(() => ctx.commands.register({
-    name: 'edituser',
-    description: 'Edit an already-sent user message and re-answer it: /edituser <messageId> <base64 text>.',
-    handler: (invocation) => applyCommand(invocation, 'edituser', invocation.rawInput),
-  }), 'edit-send: /edituser command')
-
-  ctx.effect(() => ctx.commands.register({
     name: 'deluser',
     description: 'Delete an already-sent user message together with its answer: /deluser <messageId>.',
-    handler: (invocation) => applyCommand(invocation, 'deluser', invocation.rawInput),
+    handler: (invocation) => applyCommand(invocation, invocation.rawInput),
   }), 'edit-send: /deluser command')
 
   ctx.effect(() => ctx.tools.register({
-    name: 'edit_message',
-    description: 'Edit or delete an already-sent user message in this Session. '
-      + 'Use action "edit" with the replacement text: the question is overwritten in place and every exchange below it disappears, then the model re-answers the corrected question. '
-      + 'Use action "delete" to remove the question and its answer from model history together. '
-      + 'The original messages stay in the append-only log; only the model-visible surface changes. '
+    name: 'delete_message',
+    description: 'Delete an already-sent user question together with its answer from model history. '
+      + 'Only the targeted Q&A disappears; other exchanges stay untouched. '
+      + 'The original events stay in the append-only log. '
       + 'Find the messageId of a sent user message with session_event_read or session_event_search.',
     parameters: {
-      action: {
-        type: 'string',
-        required: true,
-        enum: ['edit', 'delete'],
-        description: 'What to do: "edit" rewrites the message text and re-answers it, "delete" removes the question and its answer from model history.',
-      },
       messageId: {
         type: 'string',
         required: true,
-        description: 'Stable id of the sent user message to change.',
-      },
-      text: {
-        type: 'string',
-        required: false,
-        description: 'Replacement text for action "edit"; required and non-blank there, ignored for "delete". For "delete", the question and the answer that followed are removed together.',
+        description: 'Stable id of the sent user question to delete.',
       },
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'action', 'messageId'],
+        required: ['ok', 'messageId'],
         properties: {
           ok: { type: 'boolean' },
-          action: { type: 'string' },
           messageId: { type: 'string' },
           originalSeq: { type: 'integer' },
           error: { type: 'string' },
@@ -226,38 +157,23 @@ export function apply(ctx) {
       render: (_args, value) => [{
         type: 'text',
         text: value.ok
-          ? `Sent message ${value.messageId} ${value.action === 'edit' ? 'edited' : 'deleted'} (original seq ${value.originalSeq}).`
+          ? `Deleted message ${value.messageId} (original seq ${value.originalSeq}).`
           : value.error,
       }],
     },
     async execute(args, exec) {
       const argsObject = args !== null && typeof args === 'object' ? args : {}
-      const action = argsObject.action
       const messageId = typeof argsObject.messageId === 'string' ? argsObject.messageId : ''
-      if ((action !== 'edit' && action !== 'delete')
-        || messageId.length === 0 || messageId.length > MAX_MESSAGE_ID_LENGTH) {
-        return { ok: false, action: String(action), messageId, error: 'edit_message requires action "edit"|"delete" and a non-empty messageId' }
+      if (messageId.length === 0 || messageId.length > MAX_MESSAGE_ID_LENGTH) {
+        return { ok: false, messageId, error: 'delete_message requires a non-empty messageId' }
       }
       if (exec.agent === undefined) {
-        return { ok: false, action, messageId, error: 'edit_message requires an agent session' }
-      }
-      if (action === 'edit') {
-        const text = typeof argsObject.text === 'string' ? argsObject.text : ''
-        if (text.trim().length === 0) {
-          return { ok: false, action, messageId, error: 'edit_message requires non-blank text for action "edit"' }
-        }
-        if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
-          return { ok: false, action, messageId, error: `edit_message text exceeds ${MAX_TEXT_BYTES} bytes` }
-        }
-        const result = editUserMessage(exec.agent, messageId, text)
-        return result.ok
-          ? { ok: true, action, messageId, originalSeq: result.originalSeq }
-          : { ok: false, action, messageId, error: result.error }
+        return { ok: false, messageId, error: 'delete_message requires an agent session' }
       }
       const result = deleteUserMessage(exec.agent, messageId)
       return result.ok
-        ? { ok: true, action, messageId, originalSeq: result.originalSeq }
-        : { ok: false, action, messageId, error: result.error }
+        ? { ok: true, messageId, originalSeq: result.originalSeq }
+        : { ok: false, messageId, error: result.error }
     },
-  }), 'edit-send: edit_message tool')
+  }), 'edit-send: delete_message tool')
 }
