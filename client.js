@@ -494,7 +494,6 @@ window.__ModuleLoader__.load({
         hideRailByText(entry.oldText || '')
       }
     }
-    }
 
     /** The registered re-appliers, one per mounted row. */
     const reappliers = new Set()
