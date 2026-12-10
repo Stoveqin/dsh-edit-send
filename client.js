@@ -227,18 +227,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** The composer input element (bottom of the page); reference-based so the
-     * hiding walk can never lose it regardless of inner structure. */
-    function composerElement() {
-      try {
-        const all = document.querySelectorAll('textarea')
-        if (all.length > 0) return all[all.length - 1]
-        return document.querySelector('[contenteditable="true"]') || null
-      } catch {
-        return null
-      }
-    }
-
     /**
      * Hide every element after `start` that precedes `boundary` in document
      * order. Elements containing the boundary are skipped (their stale
@@ -298,15 +286,29 @@ window.__ModuleLoader__.load({
       return lines.join(' ; ')
     }
 
+    /** The composer input element; multiple strategies, never trust one. */
+    function composerElement() {
+      try {
+        const all = document.querySelectorAll('textarea')
+        if (all.length > 0) return all[all.length - 1]
+        const editable = document.querySelector('[contenteditable="true"]')
+        if (editable !== null) return editable
+        return document.querySelector('[role="textbox"]')
+      } catch {
+        return null
+      }
+    }
+
     /**
      * Apply the edited view: below the trigger row, keep only the newest
-     * answer (the last text-bearing element before the composer) and any
-     * later questions (trigger rows); hide everything else — the old
-     * question bubble, the old answer, and every stale exchange. No
-     * snapshot data or rendered marker is required: pure DOM heuristics.
+     * answer and any later questions (trigger rows); hide everything else.
+     * Kept chains stop at the trigger row's own level (never climb to body).
+     * The composer always survives: detected by any means, with a positional
+     * fallback over the last elements of the document.
      */
     function applyEditScreen(root) {
       const composer = composerElement()
+      const ceiling = root.parentElement
       const range = []
       let walker = null
       try {
@@ -324,9 +326,9 @@ window.__ModuleLoader__.load({
         cur = walker.nextNode()
       }
       // The newest answer is the first text-bearing element scanning from
-      // the end (trigger rows, timestamp labels, and our own replacement
-      // text are skipped). If none exists yet, the answer has not rendered
-      // — hide nothing and let the observer reapply when it streams in.
+      // the end (trigger rows, timestamp labels, our replacement text are
+      // skipped). If none exists, the answer has not rendered yet — hide
+      // nothing and let the observer reapply when it streams in.
       const isLabel = (value) => /^\d{1,2}:\d{2}$/.test(value)
       let answerIdx = -1
       for (let i = range.length - 1; i >= 0; i -= 1) {
@@ -337,30 +339,37 @@ window.__ModuleLoader__.load({
         if (text !== '' && !isLabel(text)) { answerIdx = i; break }
       }
       if (answerIdx === -1) return
+      // Add an element and its container chain, stopping at the trigger
+      // row's own level so the whole document is never protected.
       const kept = new Set()
-      if (answerIdx >= 0) {
-        let el2 = range[answerIdx]
-        kept.add(el2)
-        while (el2 !== null && el2.parentElement !== null) {
-          el2 = el2.parentElement
-          kept.add(el2)
+      const addChain = (start) => {
+        let k = start
+        while (k !== null && k.parentElement !== null && k.parentElement !== ceiling) {
+          kept.add(k)
+          k = k.parentElement
         }
+        kept.add(start)
       }
-      // The replacement question text always survives.
+      addChain(range[answerIdx])
       for (const item of range) {
-        if (item.getAttribute && item.getAttribute('data-edit-send-replacement')) {
-          let k = item
-          kept.add(item)
-          while (k !== null && k.parentElement !== null) { k = k.parentElement; kept.add(k) }
+        if (item.querySelector('[data-edit-send]')) { addChain(item); continue }
+        if (item.getAttribute && item.getAttribute('data-edit-send-replacement')) { addChain(item); continue }
+      }
+      // The composer area (bottom of the page) always survives.
+      if (composer !== null) addChain(composer)
+      try {
+        const order = []
+        const w2 = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
+        let n = w2.currentNode
+        while (n !== null) { order.push(n); n = w2.nextNode() }
+        for (const tail of order.slice(-3)) {
+          let k = tail
+          while (k !== null && k.parentElement !== null) { kept.add(k); k = k.parentElement }
         }
+      } catch {
+        // ignore
       }
       for (const item of range) {
-        if (item.querySelector('[data-edit-send]')) {
-          let k = item
-          kept.add(item)
-          while (k !== null && k.parentElement !== null) { k = k.parentElement; kept.add(k) }
-          continue
-        }
         if (kept.has(item)) continue
         let protectsKept = false
         for (const k of kept) { if (item.contains(k)) { protectsKept = true; break } }
