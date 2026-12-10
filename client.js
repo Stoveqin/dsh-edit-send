@@ -324,16 +324,19 @@ window.__ModuleLoader__.load({
         cur = walker.nextNode()
       }
       // The newest answer is the first text-bearing element scanning from
-      // the end (trigger rows and timestamp labels are skipped) — regardless
-      // of length: it is whatever the model said last.
+      // the end (trigger rows, timestamp labels, and our own replacement
+      // text are skipped). If none exists yet, the answer has not rendered
+      // — hide nothing and let the observer reapply when it streams in.
       const isLabel = (value) => /^\d{1,2}:\d{2}$/.test(value)
       let answerIdx = -1
       for (let i = range.length - 1; i >= 0; i -= 1) {
         const candidate = range[i]
         if (candidate.querySelector('[data-edit-send]')) continue
+        if (candidate.getAttribute && candidate.getAttribute('data-edit-send-replacement')) continue
         const text = (candidate.textContent || '').trim()
         if (text !== '' && !isLabel(text)) { answerIdx = i; break }
       }
+      if (answerIdx === -1) return
       const kept = new Set()
       if (answerIdx >= 0) {
         let el2 = range[answerIdx]
@@ -341,6 +344,14 @@ window.__ModuleLoader__.load({
         while (el2 !== null && el2.parentElement !== null) {
           el2 = el2.parentElement
           kept.add(el2)
+        }
+      }
+      // The replacement question text always survives.
+      for (const item of range) {
+        if (item.getAttribute && item.getAttribute('data-edit-send-replacement')) {
+          let k = item
+          kept.add(item)
+          while (k !== null && k.parentElement !== null) { k = k.parentElement; kept.add(k) }
         }
       }
       for (const item of range) {
@@ -453,28 +464,26 @@ window.__ModuleLoader__.load({
           }
         }
       } else if (entry.status === 'edited') {
-        const norm = (value) => value.replace(/\s+/g, ' ').trim()
-        const alreadyCorrect = bubbleTextsFromDom(root).some(text => norm(text) === norm(entry.text || ''))
-        if (!alreadyCorrect) {
-          let inserted = root.parentElement !== null
-            ? root.parentElement.querySelector('[data-edit-send-replacement]')
+        // Reapply on every pass: the answer streams in over seconds, and
+        // each re-render must re-hide the stale view once it lands.
+        let inserted = root.parentElement !== null
+          ? root.parentElement.querySelector('[data-edit-send-replacement]')
+          : null
+        if (inserted === null) inserted = showReplacementText(root, entry.text || '')
+        applyEditScreen(root)
+        // Safety net: React re-renders may wipe the replacement; keep the
+        // question visible at all times.
+        window.setTimeout(() => {
+          const root2 = rootRef.current
+          if (root2 === null) return
+          const cur = root2.parentElement !== null
+            ? root2.parentElement.querySelector('[data-edit-send-replacement]')
             : null
-          if (inserted === null) inserted = showReplacementText(root, entry.text || '')
-          applyEditScreen(root)
-          // Safety net: React re-renders may wipe the replacement; keep the
-          // question visible at all times.
-          window.setTimeout(() => {
-            const root2 = rootRef.current
-            if (root2 === null) return
-            const cur = root2.parentElement !== null
-              ? root2.parentElement.querySelector('[data-edit-send-replacement]')
-              : null
-            if (cur === null || !cur.isConnected || cur.style.display === 'none') {
-              showReplacementText(root2, entry.text || '')
-            }
-            applyEditScreen(root2)
-          }, 4000)
-        }
+          if (cur === null || !cur.isConnected || cur.style.display === 'none') {
+            showReplacementText(root2, entry.text || '')
+          }
+          applyEditScreen(root2)
+        }, 4000)
       }
     }
 
