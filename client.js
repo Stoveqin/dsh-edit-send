@@ -323,12 +323,16 @@ window.__ModuleLoader__.load({
         range.push(cur)
         cur = walker.nextNode()
       }
-      // The newest answer is the last text-bearing element (not a trigger row).
+      // The newest answer is the first text-bearing element scanning from
+      // the end (trigger rows and timestamp labels are skipped) — regardless
+      // of length: it is whatever the model said last.
+      const isLabel = (value) => /^\d{1,2}:\d{2}$/.test(value)
       let answerIdx = -1
       for (let i = range.length - 1; i >= 0; i -= 1) {
         const candidate = range[i]
         if (candidate.querySelector('[data-edit-send]')) continue
-        if ((candidate.textContent || '').trim().length > 20) { answerIdx = i; break }
+        const text = (candidate.textContent || '').trim()
+        if (text !== '' && !isLabel(text)) { answerIdx = i; break }
       }
       const kept = new Set()
       if (answerIdx >= 0) {
