@@ -324,18 +324,21 @@ window.__ModuleLoader__.load({
       return found === null ? { error: '无法定位这条消息' } : found
     }
 
-    /** Resolve the question that opened this turn (data-driven, no DOM guessing).
-     * `turn` may be a TurnLocation object (owner props) or a plain number. */
+    /** Extract the turn number from either owner shape: a plain number, a
+     * TurnRef ({ turn: N }), or a TurnLocation ({ kind, turn: { turn: N } }). */
+    function turnNumberOf(turn) {
+      if (typeof turn === 'number') return turn
+      if (turn === null || typeof turn !== 'object') return undefined
+      if (typeof turn.turn === 'number') return turn.turn
+      const inner = turn.turn
+      if (inner !== null && typeof inner === 'object' && typeof inner.turn === 'number') return inner.turn
+      return undefined
+    }
+
+    /** Resolve the question that opened this turn (data-driven, no DOM guessing). */
     function resolveTurnQuestion(nodes, turn) {
       try {
-        let turnNumber = turn
-        if (turn !== null && typeof turn === 'object') {
-          if (turn.kind === 'turn' || turn.kind === 'step') {
-            turnNumber = turn.turn && typeof turn.turn === 'object' ? turn.turn.turn : undefined
-          } else {
-            return { error: '回合未定位' }
-          }
-        }
+        const turnNumber = turnNumberOf(turn)
         if (typeof turnNumber !== 'number') return { error: '回合未定位' }
         const users = collectUserNodes(nodes)
         let best = null
