@@ -6,7 +6,7 @@
  *
  *  1. resolves that Turn's question id from the Chat node store (no DOM text
  *     matching), and
- *  2. dispatches the Host `/deluser <messageId>` command through the remote
+ *  2. dispatches the Host `/deluser #<turn>` command through the remote
  *     command service, which performs the surface replacement.
  *
  * On success the Turn is remembered for this Session in browser storage, and a
@@ -14,6 +14,9 @@
  * rows and its mark in the Turn navigation rail. Nothing walks or mutates the
  * React-owned DOM; a re-render cannot fight the hidden state and no failure can
  * blank the application.
+ *
+ * The Host logs `/deluser` like any slash command, so the transcript also shows
+ * its small receipt card ("已删除第 N 轮问答") as confirmation.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-edit-send',
@@ -368,13 +371,6 @@ window.__ModuleLoader__.load({
         } catch (error) {
           // Dictionaries are optional: labels have fallbacks.
         }
-
-        // Our own `/deluser` receipt row carries no useful transcript content:
-        // the keyed seat replaces it with nothing.
-        ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
-          name: 'conversation.chat.commandview',
-          key: 'deluser',
-        }, () => null))
 
         // A list seat rendered under every composer keeps the hide rules alive
         // without mutating React-owned rows.
