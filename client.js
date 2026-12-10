@@ -1,16 +1,19 @@
 /**
  * Client half of the dsh-edit-send bundle.
  *
- * A "删除" button is rendered inside every sent user message bubble through
- * Chat's own `conversation.chat.user.before` chain seat. Clicking it asks for
- * confirmation, then removes that question together with its answer from
- * model history (via the Host `/deluser` command) and hides the Q&A on screen
- * — including its entry in the right navigation rail.
+ * Every completed Turn renders one delete button in the `turnTail` list seat,
+ * below the answer. Clicking it asks for confirmation, then:
  *
- * The React component is deliberately trivial: it only renders the button and
- * tracks the confirm/cancel mode. Every DOM operation and all persistence live
- * in plain module-level functions, outside React, and each is wrapped so a
- * failure can never blank the seat.
+ *  1. resolves that Turn's question id from the Chat node store (no DOM text
+ *     matching), and
+ *  2. dispatches the Host `/deluser <messageId>` command through the remote
+ *     command service, which performs the surface replacement.
+ *
+ * On success the Turn is remembered for this Session in browser storage, and a
+ * stylesheet rendered by the composer-dock entry hides that Turn's transcript
+ * rows and its mark in the Turn navigation rail. Nothing walks or mutates the
+ * React-owned DOM; a re-render cannot fight the hidden state and no failure can
+ * blank the application.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-edit-send',
@@ -18,329 +21,127 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
-    /** Storage key prefix per session. */
-    const KEY_PREFIX = 'dsh-edit-send:'
-
-    /** The session currently bound to this seat (set by inject). */
-    let currentSessionId = null
+    /** Per-Session deleted Turn list; excludes the legacy state key format. */
+    const TURN_KEY_PREFIX = 'dsh-edit-send:turn:'
+    /** The old client stored replaced message texts under this prefix. */
+    const LEGACY_KEY_PREFIX = 'dsh-edit-send:'
 
     /* ------------------------------------------------------------------ *
-     * Persisted screen state (browser local storage)
+     * Small in-memory store shared by both slot entries
      * ------------------------------------------------------------------ */
 
-    function loadState(sessionId) {
-      try {
-        if (typeof localStorage === 'undefined' || sessionId === null) return {}
-        const raw = localStorage.getItem(KEY_PREFIX + sessionId)
-        if (raw === null) return {}
-        const parsed = JSON.parse(raw)
-        return parsed !== null && typeof parsed === 'object' ? parsed : {}
-      } catch (error) {
-        return {}
+    const turnCache = new Map()
+    const listeners = new Set()
+    let version = 0
+
+    function subscribe(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    }
+
+    function getVersion() {
+      return version
+    }
+
+    function notify() {
+      version += 1
+      for (const listener of listeners) {
+        try {
+          listener()
+        } catch (error) {
+          // One listener must never break the others.
+        }
       }
     }
 
-    function saveState(sessionId, state) {
+    function storage() {
       try {
-        if (typeof localStorage === 'undefined' || sessionId === null) return
-        localStorage.setItem(KEY_PREFIX + sessionId, JSON.stringify(state))
-      } catch (error) {
-        // Storage unavailable: the delete still applies to model history.
-      }
-    }
-
-    /* ------------------------------------------------------------------ *
-     * Plain DOM helpers
-     * ------------------------------------------------------------------ */
-
-    function norm(value) {
-      return String(value === undefined || value === null ? '' : value).replace(/\s+/g, ' ').trim()
-    }
-
-    /** The composer input element; multiple strategies, never trust one. */
-    function composerElement() {
-      try {
-        const areas = document.querySelectorAll('textarea')
-        if (areas.length > 0) return areas[areas.length - 1]
-        const editable = document.querySelector('[contenteditable="true"]')
-        if (editable !== null) return editable
-        return document.querySelector('[role="textbox"]')
+        return typeof localStorage === 'undefined' ? null : localStorage
       } catch (error) {
         return null
       }
     }
 
-    /** All elements in document order starting after `start` (exclusive). */
-    function elementsAfter(start) {
-      const out = []
-      try {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
-        let node = walker.currentNode
-        while (node !== null && node !== start) node = walker.nextNode()
-        if (node === null) return out
-        let next = walker.nextNode()
-        while (next !== null) {
-          out.push(next)
-          next = walker.nextNode()
-        }
-      } catch (error) {
-        return out
-      }
-      return out
+    function turnKey(sessionId) {
+      return TURN_KEY_PREFIX + sessionId
     }
 
-    /** The smallest element whose text equals/contains `text` (outside our rows). */
-    function findBubble(text) {
-      const needle = norm(text)
-      if (needle === '' || needle.length < 3) return null
-      let best = null
-      let bestLen = Infinity
-      try {
-        for (const el of document.querySelectorAll('*')) {
-          if (el.nodeType !== 1) continue
-          if (el.querySelector('[data-edit-send]')) continue
-          if (el.querySelector('textarea')) continue
-          const own = norm(el.textContent)
-          if (own === '' || own.length > 400) continue
-          if (own.indexOf(needle) === -1) continue
-          if (own.length < bestLen) {
-            best = el
-            bestLen = own.length
-          }
-        }
-      } catch (error) {
-        return null
-      }
-      return best
-    }
-
-    /** The next message's trigger row at or after document position of `el`. */
-    function nextTriggerRowAfter(el) {
-      try {
-        const rows = document.querySelectorAll('[data-edit-send]')
-        for (const row of rows) {
-          if (row === el || (el !== null && el.contains(row))) continue
-          if (el === null) return row
-          if (el.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) return row
-        }
-      } catch (error) {
-        return null
-      }
-      return null
-    }
-
-    /**
-     * Hide every element after `start` until `boundary` (exclusive). The
-     * composer (`noHide`) is an absolute stop; without a boundary the walk
-     * stops at the next trigger row so only the targeted Q&A hides.
-     */
-    function hideBetween(start, boundary, noHide) {
-      try {
-        const list = elementsAfter(start)
-        for (const el of list) {
-          if (noHide !== null && (el === noHide || el.contains(noHide))) return
-          if (el.querySelector('textarea')) return
-          if (boundary === null) {
-            if (el.querySelector('[data-edit-send]')) return
-          } else if (el === boundary || el.contains(boundary)) {
-            continue
-          } else {
-            try {
-              if (boundary.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) return
-            } catch (error) {
-              return
+    /** Deleted Turn numbers of one Session, loaded once from browser storage. */
+    function deletedTurns(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return new Set()
+      let turns = turnCache.get(sessionId)
+      if (turns !== undefined) return turns
+      turns = new Set()
+      const store = storage()
+      if (store !== null) {
+        try {
+          const raw = store.getItem(turnKey(sessionId))
+          const parsed = raw === null ? null : JSON.parse(raw)
+          if (Array.isArray(parsed)) {
+            for (const value of parsed) {
+              if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) turns.add(value)
             }
           }
-          el.style.display = 'none'
+        } catch (error) {
+          // Corrupt or unavailable storage: start empty.
         }
-      } catch (error) {
-        // Never let hiding throw into React.
       }
+      turnCache.set(sessionId, turns)
+      return turns
     }
 
-    /** Hide right-rail entries previewing this question's text. */
-    function hideRail(text) {
-      const needle = norm(text)
-      if (needle === '') return
-      const shorter = [needle.slice(0, 30), needle.slice(0, 18), needle.slice(0, 10), needle.slice(0, 6)]
-        .filter(value => value !== '')
-      try {
-        for (const el of document.querySelectorAll('*')) {
-          if (el.nodeType !== 1) continue
-          if (el.querySelector('[data-edit-send]')) continue
-          if (el.querySelector('textarea')) continue
-          const own = norm(el.textContent)
-          if (own === '' || own.length > 400) continue
-          if (!shorter.some(piece => own.indexOf(piece) !== -1)) continue
-          el.style.display = 'none'
+    function markDeleted(sessionId, turn) {
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      if (!Number.isSafeInteger(turn) || turn <= 0) return
+      const turns = deletedTurns(sessionId)
+      if (turns.has(turn)) return
+      turns.add(turn)
+      const store = storage()
+      if (store !== null) {
+        try {
+          store.setItem(turnKey(sessionId), JSON.stringify([...turns].sort((left, right) => left - right)))
+        } catch (error) {
+          // Storage full or unavailable: the hide still applies this session.
         }
-      } catch (error) {
-        // ignore
       }
+      notify()
     }
 
-    /**
-     * Hide one deleted Q&A on screen. The turn's DOM order is not guaranteed
-     * (the tail button may render before the answer), so hide from the
-     * question bubble forward until the SECOND trigger row: that span
-     * covers the question, the answer, and the button in either order.
-     */
-    function hideDeletedByText(text) {
+    /** Drop the old client's persisted DOM-hiding state so it cannot re-hide rows. */
+    function clearLegacyState() {
+      const store = storage()
+      if (store === null) return
       try {
-        const bubble = findBubble(text)
-        if (bubble !== null) {
-          const list = elementsAfter(bubble)
-          let seenRows = 0
-          for (const el of list) {
-            if (el.querySelector('textarea')) break
-            if (el.querySelector('[data-edit-send]')) {
-              seenRows += 1
-              if (seenRows >= 2) break
-              continue
-            }
-            el.style.display = 'none'
-          }
+        const doomed = []
+        const length = typeof store.length === 'number' ? store.length : 0
+        for (let index = 0; index < length; index += 1) {
+          const key = store.key(index)
+          if (key === null) continue
+          if (!key.startsWith(LEGACY_KEY_PREFIX)) continue
+          if (key.startsWith(TURN_KEY_PREFIX)) continue
+          doomed.push(key)
         }
-        hideRail(text)
+        for (const key of doomed) store.removeItem(key)
       } catch (error) {
-        // ignore
-      }
-    }
-
-    /** Reapply every persisted deletion of this session. */
-    function restoreAll() {
-      try {
-        const state = loadState(currentSessionId)
-        for (const messageId of Object.keys(state)) {
-          const entry = state[messageId]
-          if (entry === null || typeof entry !== 'object') continue
-          if (entry.status !== 'deleted') continue
-          hideDeletedByText(entry.oldText || '')
-        }
-      } catch (error) {
-        // ignore
-      }
-    }
-
-    /** Schedule work safely, whichever timer source is available. */
-    function defer(fn, ms) {
-      try {
-        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-          window.setTimeout(fn, ms)
-          return
-        }
-      } catch (error) {
-        // fall through to the global timer
-      }
-      try {
-        if (typeof setTimeout === 'function') setTimeout(fn, ms)
-      } catch (error) {
-        // no timer available; the work simply does not run
+        // Storage unavailable: nothing to clean.
       }
     }
 
     /* ------------------------------------------------------------------ *
-     * Reapply on every React re-render (DOM surgery is wiped by re-renders)
+     * Hooks
      * ------------------------------------------------------------------ */
 
-    let observer = null
-    let observerTimer = null
-
-    function ensureObserver() {
-      if (observer !== null) return
-      try {
-        observer = new MutationObserver(() => {
-          if (observerTimer !== null) return
-          observerTimer = 1
-          defer(() => {
-            observerTimer = null
-            restoreAll()
-          }, 300)
-        })
-        observer.observe(document.body, { childList: true, subtree: true })
-      } catch (error) {
-        observer = null
+    const useDeletedVersion = typeof React.useSyncExternalStore === 'function'
+      ? function useDeletedVersion() {
+        return React.useSyncExternalStore(subscribe, getVersion, getVersion)
       }
-    }
-
-    /* ------------------------------------------------------------------ *
-     * Chat node store helpers (used to resolve the clicked message)
-     * ------------------------------------------------------------------ */
-
-    function collectUserNodes(store) {
-      try {
-        if (store !== null && typeof store === 'object' && typeof store.values === 'function') {
-          return store.values().filter(node => node !== null && typeof node === 'object' && node.kind === 'user')
-        }
-        const out = []
-        for (const key of Object.keys(store || {})) {
-          const node = store[key]
-          if (node !== null && typeof node === 'object' && node.kind === 'user') out.push(node)
-        }
-        return out
-      } catch (error) {
-        return []
+      : function useDeletedVersion() {
+        const [, force] = React.useState(0)
+        React.useEffect(() => subscribe(() => { force(value => value + 1) }), [])
+        return getVersion()
       }
-    }
 
-    function nodeText(node) {
-      try {
-        return (node.data.content || [])
-          .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
-          .map(block => block.text)
-          .join('')
-      } catch (error) {
-        return ''
-      }
-    }
-
-    /** Candidate texts rendered after the row (the bubble itself). */
-    function bubbleTexts(root) {
-      const texts = []
-      try {
-        let el = root
-        for (let level = 0; level < 3; level += 1) {
-          if (el === null) break
-          texts.length = 0
-          let sib = el.nextElementSibling
-          while (sib !== null && texts.length < 6) {
-            const text = (sib.textContent || '').trim()
-            if (text !== '') texts.push(text)
-            sib = sib.nextElementSibling
-          }
-          if (texts.length > 0) return texts
-          el = el.parentElement
-        }
-      } catch (error) {
-        return texts
-      }
-      return texts
-    }
-
-    /** Resolve the message this row belongs to. */
-    function resolveTarget(nodes, root) {
-      const texts = bubbleTexts(root)
-      if (texts.length === 0) return { error: '未找到消息文本' }
-      let found = null
-      try {
-        for (const text of texts) {
-          for (const node of collectUserNodes(nodes)) {
-            const text2 = nodeText(node)
-            if (norm(text2) === '' || norm(text2) !== norm(text)) continue
-            const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
-            if (found === null || seq > found.seq) {
-              found = { messageId: String(node.data.messageId), text: text2, seq }
-            }
-          }
-        }
-      } catch (error) {
-        return { error: '匹配消息失败' }
-      }
-      return found === null ? { error: '无法定位这条消息' } : found
-    }
-
-    /** Extract the turn number from either owner shape: a plain number, a
-     * TurnRef ({ turn: N }), or a TurnLocation ({ kind, turn: { turn: N } }). */
+    /** TurnLocation → its numeric Turn, tolerating a bare number or TurnRef. */
     function turnNumberOf(turn) {
       if (typeof turn === 'number') return turn
       if (turn === null || typeof turn !== 'object') return undefined
@@ -350,31 +151,13 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    /** Resolve the question that opened this turn (data-driven, no DOM guessing). */
-    function resolveTurnQuestion(nodes, turn) {
+    /** Locale lookup with a guaranteed fallback label. */
+    function label(t, key, fallback) {
       try {
-        const turnNumber = turnNumberOf(turn)
-        if (typeof turnNumber !== 'number') return { error: '回合未定位' }
-        const users = collectUserNodes(nodes)
-        let best = null
-        for (const node of users) {
-          const location = node.location
-          if (location === null || typeof location !== 'object') continue
-          if (location.kind !== 'step' && location.kind !== 'turn') continue
-          if (location.turn.turn !== turnNumber) continue
-          const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
-          if (best === null || seq < best.seq) {
-            best = { messageId: String(node.data.messageId), text: nodeText(node), seq }
-          }
-        }
-        if (best !== null) return best
-        // Fallback: the earliest user node still visible in the window.
-        const fallback = collectUserNodes(nodes)
-          .map(node => ({ messageId: String(node.data.messageId), text: nodeText(node), seq: typeof node.anchorSeq === 'number' ? node.anchorSeq : 0 }))
-          .sort((left, right) => left.seq - right.seq)[0]
-        return fallback === undefined ? { error: '找不到该回合的问题' } : fallback
+        const value = typeof t === 'function' ? t(key) : null
+        return typeof value === 'string' && value !== '' && value !== key ? value : fallback
       } catch (error) {
-        return { error: '解析回合失败' }
+        return fallback
       }
     }
 
@@ -410,82 +193,132 @@ window.__ModuleLoader__.load({
       color: 'var(--dsw-alias-state-error-primary)',
     }
 
-    /** Locale lookup with a guaranteed fallback label. */
-    function label(t, key, fallback) {
-      try {
-        const value = typeof t === 'function' ? t(key) : null
-        return typeof value === 'string' && value !== '' ? value : fallback
-      } catch (error) {
-        return fallback
+    const errorText = { color: 'var(--dsw-alias-state-error-primary)' }
+
+    /* ------------------------------------------------------------------ *
+     * Turn rail ladder (same two sources the shipped rail merges)
+     * ------------------------------------------------------------------ */
+
+    function railTurns(navItems, outline) {
+      const turns = new Set()
+      if (Array.isArray(navItems)) {
+        for (const item of navItems) {
+          if (item !== null && typeof item === 'object' && Number.isSafeInteger(item.turn)) turns.add(item.turn)
+        }
       }
+      if (Array.isArray(outline)) {
+        for (const entry of outline) {
+          if (entry !== null && typeof entry === 'object' && Number.isSafeInteger(entry.turn)) turns.add(entry.turn)
+        }
+      }
+      return [...turns].sort((left, right) => left - right)
     }
 
-    /** One delete row in a completed Turn's tail area. */
+    /* ------------------------------------------------------------------ *
+     * Composer-dock entry: one stylesheet per Session, no DOM surgery
+     * ------------------------------------------------------------------ */
+
+    function HideRules(props) {
+      const revision = useDeletedVersion()
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : null
+      const navItems = props.useChat((snapshot) => {
+        const navigation = snapshot === null || typeof snapshot !== 'object' ? undefined : snapshot.navigation
+        return navigation !== undefined && typeof navigation.items === 'function'
+          ? navigation.items()
+          : undefined
+      })
+      const outline = props.useProjection('turnOutline')
+      const rules = React.useMemo(() => {
+        if (sessionId === null) return ''
+        const turns = deletedTurns(sessionId)
+        if (turns.size === 0) return ''
+        const ladder = railTurns(navItems, outline)
+        const parts = []
+        for (const turn of turns) {
+          parts.push(`[data-chat-turn="${turn}"]{display:none!important}`)
+          const index = ladder.indexOf(turn)
+          if (index !== -1) {
+            parts.push(`nav[aria-label] button[data-index="${index}"]{display:none!important}`)
+          }
+        }
+        return parts.join('\n')
+        // `revision` is the change signal of the module store.
+      }, [revision, sessionId, navItems, outline])
+      if (rules === '') return null
+      return h('style', { 'data-dsh-edit-send': 'hide-rules' }, rules)
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Turn-tail entry: the delete button below a completed answer
+     * ------------------------------------------------------------------ */
+
     function DeleteTail(props) {
       const [confirming, setConfirming] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState('')
-      const nodes = (() => {
-        try {
-          return typeof props.useChat === 'function' ? props.useChat(snapshot => snapshot.nodes) : null
-        } catch (error) {
-          return null
-        }
-      })()
-      const turn = props.turn
+      useDeletedVersion()
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : null
+      const turn = turnNumberOf(props.turn)
+
+      const deleted = sessionId !== null && typeof turn === 'number'
+        && deletedTurns(sessionId).has(turn)
+      if (deleted) return null
 
       async function doDelete() {
-        const remove = props.remove
-        if (typeof remove !== 'function' || turn === undefined) {
-          setError('命令不可用')
+        if (busy) return
+        if (sessionId === null || typeof turn !== 'number') {
+          setError(label(props.t, 'missingContext', '无法定位这条问答'))
           return
         }
-        const target = resolveTurnQuestion(nodes, turn)
-        if (target.error !== undefined) {
-          setError(target.error)
+        const remote = ctx.remote
+        const commands = remote === null || remote === undefined ? undefined : remote.commands
+        if (commands === undefined || commands === null || typeof commands.execute !== 'function') {
+          setError(label(props.t, 'unavailable', '删除命令不可用'))
           return
         }
         setBusy(true)
         setError('')
-        let result
         try {
-          result = await remove(target.messageId)
-        } catch (error) {
-          result = { ok: false, error: String(error) }
+          const reply = await commands.execute(sessionId, `/deluser #${turn}`, [])
+          if (reply === null || typeof reply !== 'object' || reply.ok !== true) {
+            const detail = reply !== null && typeof reply === 'object' && reply.error !== undefined
+              ? reply.error.message || reply.error.code
+              : ''
+            setError(detail === '' ? label(props.t, 'failed', '删除失败') : `${label(props.t, 'failed', '删除失败')}：${detail}`)
+          } else {
+            const result = reply.value === null || typeof reply.value !== 'object' ? undefined : reply.value.result
+            if (result === undefined || result === null || result.kind !== 'success') {
+              setError((result !== undefined && result !== null && typeof result.text === 'string' && result.text !== '')
+                ? result.text
+                : label(props.t, 'failed', '删除失败'))
+            } else {
+              markDeleted(sessionId, turn)
+              setConfirming(false)
+            }
+          }
+        } catch (caught) {
+          setError(`${label(props.t, 'failed', '删除失败')}：${String(caught)}`)
         }
         setBusy(false)
-        if (!result || result.ok !== true) {
-          setError((result && result.error) || '删除失败')
-          return
-        }
-        try {
-          if (currentSessionId !== null) {
-            const state = loadState(currentSessionId)
-            state[target.messageId] = { status: 'deleted', oldText: target.text }
-            saveState(currentSessionId, state)
-          }
-          hideDeletedByText(target.text)
-        } catch (error) {
-          // Screen update failed; model history already changed.
-        }
-        setConfirming(false)
       }
 
       if (confirming) {
         return h('div', { style: rowStyle, 'data-edit-send': 'confirm' }, [
           h('button', {
+            key: 'confirm',
             type: 'button',
             style: dangerButton,
             disabled: busy,
             onClick: () => { void doDelete() },
-          }, label(props.t, 'confirmDelete', '确认删除')),
+          }, label(props.t, 'confirm', '确认删除')),
           h('button', {
+            key: 'cancel',
             type: 'button',
             style: baseButton,
             disabled: busy,
-            onClick: () => { setConfirming(false) },
+            onClick: () => { setError(''); setConfirming(false) },
           }, label(props.t, 'cancel', '取消')),
-          error === '' ? null : h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),
+          error === '' ? null : h('span', { key: 'error', style: errorText }, error),
         ])
       }
 
@@ -494,7 +327,7 @@ window.__ModuleLoader__.load({
           type: 'button',
           style: baseButton,
           disabled: busy,
-          onClick: () => { setConfirming(true) },
+          onClick: () => { setError(''); setConfirming(true) },
         }, label(props.t, 'trigger', '删除此问答')))
     }
 
@@ -506,44 +339,59 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'remote', 'remote.commands'],
       apply(ctx) {
         try {
-          ctx.effect(() => ctx.locale.register('editSend', {
-            zh: { trigger: '删除', confirmDelete: '确认删除', cancel: '取消' },
-            en: { trigger: 'Delete', confirmDelete: 'Confirm delete', cancel: 'Cancel' },
+          clearLegacyState()
+        } catch (error) {
+          // Cleanup is best-effort.
+        }
+
+        try {
+          ctx.effect(() => ctx.locale.register('editSendDelete', {
+            zh: {
+              trigger: '删除此问答',
+              confirm: '确认删除',
+              cancel: '取消',
+              missingContext: '无法定位这条问答',
+              missingMessage: '没有找到这条提问，可能已被删除',
+              unavailable: '删除命令不可用',
+              failed: '删除失败',
+            },
+            en: {
+              trigger: 'Delete this Q&A',
+              confirm: 'Confirm delete',
+              cancel: 'Cancel',
+              missingContext: 'Could not locate this Q&A',
+              missingMessage: 'This question was not found; it may already be deleted',
+              unavailable: 'Delete command is unavailable',
+              failed: 'Delete failed',
+            },
           }), 'edit-send: dictionaries')
         } catch (error) {
           // Dictionaries are optional: labels have fallbacks.
         }
 
-        // The turnTail seat is a LIST seat: multiple plugins coexist here
-        // without election conflicts (unlike the user.before chain seat).
+        // Our own `/deluser` receipt row carries no useful transcript content:
+        // the keyed seat replaces it with nothing.
+        ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
+          name: 'conversation.chat.commandview',
+          key: 'deluser',
+        }, () => null))
+
+        // A list seat rendered under every composer keeps the hide rules alive
+        // without mutating React-owned rows.
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: 'dsh-edit-send-hide-rules',
+          order: 1000,
+          locale: 'editSendDelete',
+        }, HideRules))
+
+        // A list seat: coexists with other Turn-tail entries (deliverables,
+        // plans, action cards) instead of electing one chain occupant.
         ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
           name: 'conversation.chat.turnTail',
-          id: 'dsh-edit-send-delete',
+          id: 'dsh-edit-send-delete-v2',
           order: 10,
-          locale: 'editSend',
-          inject: (sessionId) => {
-            currentSessionId = typeof sessionId === 'string' ? sessionId : null
-            ensureObserver()
-            // Reapply persisted deletions for the session being opened.
-            defer(restoreAll, 0)
-            defer(restoreAll, 1500)
-            return {
-              remove: async (messageId) => {
-                try {
-                  const reply = await ctx.remote.commands.execute(sessionId, `/deluser ${messageId}`, [])
-                  if (!reply || reply.ok === false) {
-                    return { ok: false, error: (reply && reply.error && reply.error.message) || '命令执行失败' }
-                  }
-                  const outcome = reply.value && reply.value.result
-                  if (!outcome) return { ok: false, error: '命令无返回' }
-                  if (outcome.kind === 'error') return { ok: false, error: outcome.text || '删除失败' }
-                  return { ok: true }
-                } catch (error) {
-                  return { ok: false, error: String(error) }
-                }
-              },
-            }
-          },
+          locale: 'editSendDelete',
         }, DeleteTail))
       },
     }
