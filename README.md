@@ -1,5 +1,9 @@
 # dsh-edit-send
 
+[![version](https://img.shields.io/github/v/tag/Stoveqin/dsh-edit-send?sort=semver&label=version&color=blue)](https://github.com/Stoveqin/dsh-edit-send/tags)
+[![release](https://img.shields.io/github/v/release/Stoveqin/dsh-edit-send?label=release)](https://github.com/Stoveqin/dsh-edit-send/releases)
+[![commits](https://img.shields.io/github/last-commit/Stoveqin/dsh-edit-send)](https://github.com/Stoveqin/dsh-edit-send/commits/main)
+
 [English](#english) | 中文
 
 **删除已发送的问答**（DeepSeek Harness / DSH 插件）。
@@ -33,6 +37,18 @@ git+https://github.com/Stoveqin/dsh-edit-send.git
 - 正在回答时不能删除（会提示等回答结束）。
 - 点击「确认删除」后按钮会变成「删除中…」；失败时旁边直接显示原因，浏览器控制台也会输出 `[dsh-edit-send]` 开头的诊断信息。鼠标悬停按钮可看到当前客户端版本（如 `dsh-edit-send 1.3.0`），用来确认页面已加载新版。
 
+## 版本
+
+本仓库用 **Git tag + GitHub Release** 标记版本，当前最新为 **v1.3.0**。
+
+| 版本 | 说明 |
+|---|---|
+| `v1.3.0` | 修复「确认删除」无反应（组件读取了作用域外的 `ctx`）；失败时不再静默，按钮显示原因、控制台输出 `[dsh-edit-send]` 诊断、按钮提示里带版本号；执行改为遥控命令 + 会话命令双通道。 |
+| `v1.2.0` | 重写为受支持的机制：宿主用空 `system/message` 表面替换删除整轮，客户端只注入样式表隐藏、不改 React DOM；按钮移到回答下方的 `turnTail` 列表座位。 |
+| `v1.1.0` | 删除功能首版（DOM 方案，已废弃）。 |
+
+安装时想锁定某个版本，可以写 `git+https://github.com/Stoveqin/dsh-edit-send.git#v1.3.0`。
+
 ## 卸载
 
 Plugins 页移除，或在会话里让智能体执行 `plugin_manager remove_bundle dsh-edit-send`。
@@ -42,6 +58,11 @@ Plugins 页移除，或在会话里让智能体执行 `plugin_manager remove_bun
 ## English
 
 **Delete already-sent Q&A** in DeepSeek Harness (DSH).
+
+Versions are marked with **Git tags + GitHub Releases**; the current one is **v1.3.0**
+(see the [tags](https://github.com/Stoveqin/dsh-edit-send/tags) and
+[releases](https://github.com/Stoveqin/dsh-edit-send/releases) pages). Pin one with
+`git+https://github.com/Stoveqin/dsh-edit-send.git#v1.3.0`.
 
 Every completed answer has a "**Delete this Q&A**" button below it:
 **click → confirm → that turn's question and answer are removed from model history together**,
@@ -64,6 +85,7 @@ git+https://github.com/Stoveqin/dsh-edit-send.git
 
 ### Behavior notes
 
+- Deleting removes only the targeted turn: from its question up to the next turn, everything (question, answer, intermediate tool results) leaves model history; other exchanges stay untouched.
 - Deleting removes only the targeted turn: from its question up to the next turn, everything (question, answer, intermediate tool results) leaves model history; other exchanges stay untouched.
 - No empty message is left in the model history: the deletion is recorded as an empty `system/message` surface replacement, which derives no LLM message at all and leaves the system prompt intact.
 - Screen sync: the turn's rows are hidden by the plugin's own stylesheet and never by mutating DSH's React DOM or by a MutationObserver rewriting the page; the matching Turn navigation rail dot is hidden too. The composer stays usable.
