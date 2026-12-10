@@ -1,9 +1,5 @@
 # dsh-edit-send
 
-[![version](https://img.shields.io/github/v/tag/Stoveqin/dsh-edit-send?sort=semver&label=version&color=blue)](https://github.com/Stoveqin/dsh-edit-send/tags)
-[![release](https://img.shields.io/github/v/release/Stoveqin/dsh-edit-send?label=release)](https://github.com/Stoveqin/dsh-edit-send/releases)
-[![commits](https://img.shields.io/github/last-commit/Stoveqin/dsh-edit-send)](https://github.com/Stoveqin/dsh-edit-send/commits/main)
-
 [English](#english) | 中文
 
 **删除已发送的问答**（DeepSeek Harness / DSH 插件）。
