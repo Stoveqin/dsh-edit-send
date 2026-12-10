@@ -452,10 +452,31 @@ window.__ModuleLoader__.load({
       return div
     }
 
+    /** Hide navigation-rail items that display a question's text (right rail). */
+    function hideRailByText(questionText) {
+      if (questionText === '') return
+      const needle = questionText.replace(/\s+/g, ' ').trim().slice(0, 30)
+      if (needle === '') return
+      try {
+        for (const el of document.querySelectorAll('*')) {
+          if (el.nodeType !== 1) continue
+          if (el.querySelector('[data-edit-send]')) continue // in the conversation flow
+          if (el.querySelector('textarea')) continue
+          const text = (el.textContent || '').replace(/\s+/g, ' ')
+          if (text.indexOf(needle) === -1) continue
+          if (text.length > 300) continue // rail items are compact previews
+          el.style.display = 'none'
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     /**
-     * Reapply the persisted screen state for one message. React re-renders
-     * wipe DOM surgery, so this runs after every re-render (via the observer)
-     * and right after an edit/delete succeeds. Idempotent by design.
+     * Reapply the persisted screen state for one message: hide the stale
+     * conversation content and the matching navigation-rail item. React
+     * re-renders wipe DOM surgery, so this runs after every re-render
+     * (via the observer) and right after an edit/delete succeeds.
      */
     function applyPersisted(sid, nodes, rootRef, onFail) {
       const target = resolveTarget(nodes, rootRef)
@@ -465,19 +486,14 @@ window.__ModuleLoader__.load({
       if (entry === undefined) return
       const root = rootRef.current
       if (root === null) return
-      if (entry.status === 'deleted') {
+      if (entry.status === 'deleted' || entry.status === 'edited') {
         const visible = bubbleTextsFromDom(root)
         if (visible.length > 0) {
-          const hidden = hideRange(root, findNextTriggerRow(root), composerElement())
-          if (hidden.length === 0 && onFail !== undefined) {
-            onFail(`diag: delete hid nothing; ${describeDom(root)}`)
-          }
+          hideRange(root, findNextTriggerRow(root), composerElement())
         }
-      } else if (entry.status === 'edited') {
-        // No screen surgery: the Host removed the stale exchange from model
-        // history and sent the corrected question as a fresh human message,
-        // which Chat renders natively with its answer right below.
+        hideRailByText(entry.oldText || '')
       }
+    }
     }
 
     /** The registered re-appliers, one per mounted row. */
@@ -602,7 +618,7 @@ window.__ModuleLoader__.load({
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
           const state = loadState(sid)
-          state[target.messageId] = { status: 'edited', text: draft }
+          state[target.messageId] = { status: 'edited', text: draft, oldText: target.text }
           saveState(sid, state)
         }
       }
@@ -633,15 +649,9 @@ window.__ModuleLoader__.load({
         const sid = typeof props.sessionId === 'string' ? props.sessionId : null
         if (sid !== null) {
           const state = loadState(sid)
-          state[target.messageId] = { status: 'deleted' }
+          state[target.messageId] = { status: 'deleted', oldText: target.text }
           saveState(sid, state)
           applyPersisted(sid, nodes, rootRef, (message) => { setError(message); setDiag(message) })
-          const root = rootRef.current
-          if (root !== null) {
-            const boundary = findNextTriggerRow(root)
-            const hidden = hideRange(root, boundary, composerElement())
-            setDiag(`删除目标=${target.messageId} 边界=${boundary === null ? '无(最后一条)' : boundary.tagName} 隐藏=${hidden.length}项`)
-          }
         }
       }
 

@@ -96,12 +96,10 @@ function editUserMessage(agent, messageId, text) {
     return { ok: false, error: `No sent user message with id ${messageId}` }
   }
   const originalSeq = anchorSeqOf(anchor)
-  // Remove the edited question and everything below it from model history.
-  const nodes = session.surface.nodes
-  const endSeq = nodes.length > 0 ? nodes[nodes.length - 1] : anchor.seq
-  replaceUserMessage(session, anchor, endSeq, [], { edited: true, originalSeq })
-  // Send the corrected text as a new human message: the Chat renders it
-  // natively with its answer right below, so no screen surgery is needed.
+  // Replace ONLY this question's node: every other exchange stays in model
+  // history untouched. The corrected question is then sent as a new human
+  // message, which Chat renders with its answer right below.
+  replaceUserMessage(session, anchor, anchor.seq, [], { edited: true, originalSeq })
   reanswer(agent, text)
   return { ok: true, originalSeq }
 }
