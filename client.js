@@ -324,20 +324,30 @@ window.__ModuleLoader__.load({
       return found === null ? { error: '无法定位这条消息' } : found
     }
 
-    /** Resolve the question that opened this turn (data-driven, no DOM guessing). */
+    /** Resolve the question that opened this turn (data-driven, no DOM guessing).
+     * `turn` may be a TurnLocation object (owner props) or a plain number. */
     function resolveTurnQuestion(nodes, turn) {
       try {
+        let turnNumber = turn
+        if (turn !== null && typeof turn === 'object') {
+          if (turn.kind === 'turn' || turn.kind === 'step') {
+            turnNumber = turn.turn && typeof turn.turn === 'object' ? turn.turn.turn : undefined
+          } else {
+            return { error: '回合未定位' }
+          }
+        }
+        if (typeof turnNumber !== 'number') return { error: '回合未定位' }
         const users = collectUserNodes(nodes)
         let best = null
         for (const node of users) {
           const location = node.location
           if (location === null || typeof location !== 'object') continue
           if (location.kind !== 'step' && location.kind !== 'turn') continue
-          if (location.turn.turn !== turn) continue
+          if (location.turn.turn !== turnNumber) continue
           const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
           if (best === null || seq < best.seq) {
             best = { messageId: String(node.data.messageId), text: nodeText(node), seq }
-        }
+          }
         }
         if (best !== null) return best
         // Fallback: the earliest user node still visible in the window.
