@@ -455,21 +455,60 @@ window.__ModuleLoader__.load({
     /** Hide navigation-rail items that display a question's text (right rail). */
     function hideRailByText(questionText) {
       if (questionText === '') return
-      const needle = questionText.replace(/\s+/g, ' ').trim().slice(0, 30)
-      if (needle === '') return
+      const norm = (value) => value.replace(/\s+/g, ' ').trim()
+      const full = norm(questionText)
+      if (full === '') return
+      // Progressive needles: rail previews may be truncated.
+      const needles = [full.slice(0, 30), full.slice(0, 20), full.slice(0, 12), full.slice(0, 8)]
+        .filter(value => value !== '')
       try {
         for (const el of document.querySelectorAll('*')) {
           if (el.nodeType !== 1) continue
           if (el.querySelector('[data-edit-send]')) continue // in the conversation flow
           if (el.querySelector('textarea')) continue
-          const text = (el.textContent || '').replace(/\s+/g, ' ')
-          if (text.indexOf(needle) === -1) continue
-          if (text.length > 300) continue // rail items are compact previews
+          const text = norm(el.textContent || '')
+          if (text.length === 0) continue
+          if (text.length > 500) continue // rail items are compact previews
+          if (!needles.some(needle => text.indexOf(needle) !== -1)) continue
           el.style.display = 'none'
         }
       } catch {
         // ignore
       }
+    }
+
+    /** The smallest element whose text contains `text` (outside flow rows). */
+    function findElementByText(text) {
+      const norm = (value) => value.replace(/\s+/g, ' ').trim()
+      const needle = norm(text)
+      if (needle === '' || needle.length < 4) return null
+      let best = null
+      try {
+        for (const el of document.querySelectorAll('*')) {
+          if (el.nodeType !== 1) continue
+          if (el.querySelector('[data-edit-send]')) continue
+          if (el.querySelector('textarea')) continue
+          const own = norm(el.textContent || '')
+          if (own.indexOf(needle) === -1) continue
+          if (best === null || own.length < best._ownLen) {
+            el._ownLen = own.length
+            best = el
+          }
+        }
+      } catch {
+        return null
+      }
+      return best
+    }
+
+    /** Hide an element and its container chain (up to the row's level). */
+    function hideChain(el, ceiling) {
+      let k = el
+      while (k !== null && k.parentElement !== null && k.parentElement !== ceiling) {
+        k.style.display = 'none'
+        k = k.parentElement
+      }
+      if (k !== null) k.style.display = 'none'
     }
 
     /**
@@ -486,13 +525,31 @@ window.__ModuleLoader__.load({
       if (entry === undefined) return
       const root = rootRef.current
       if (root === null) return
-      if (entry.status === 'deleted' || entry.status === 'edited') {
+      if (entry.status === 'edited') {
+        // Precise: hide the old question bubble (by its text) and the old
+        // answer right below it; the new question renders natively below.
+        const oldQ = findElementByText(entry.oldText || '')
+        if (oldQ !== null) {
+          hideChain(oldQ, root.parentElement)
+          let el = oldQ.nextElementSibling
+          let guard = 0
+          while (el !== null && guard < 6) {
+            guard += 1
+            const text = (el.textContent || '').trim()
+            if (text === '') { el = el.nextElementSibling; continue }
+            if (/^\d{1,2}:\d{2}$/.test(text)) { el = el.nextElementSibling; continue }
+            if (el.querySelector('[data-edit-send]')) break
+            hideChain(el, root.parentElement)
+            break
+          }
+        }
+      } else if (entry.status === 'deleted') {
         const visible = bubbleTextsFromDom(root)
         if (visible.length > 0) {
           hideRange(root, findNextTriggerRow(root), composerElement())
         }
-        hideRailByText(entry.oldText || '')
       }
+      hideRailByText(entry.oldText || '')
     }
 
     /** The registered re-appliers, one per mounted row. */
