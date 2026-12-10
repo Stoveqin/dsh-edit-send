@@ -4,8 +4,7 @@
  * Every completed Turn renders one delete button in the `turnTail` list seat,
  * below the answer. Clicking it asks for confirmation, then:
  *
- *  1. resolves that Turn's question id from the Chat node store (no DOM text
- *     matching), and
+ *  1. reads that Turn's number from its owner props (no DOM text matching), and
  *  2. dispatches the Host `/deluser #<turn>` command through the remote
  *     command service, which performs the surface replacement.
  *
