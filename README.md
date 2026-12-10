@@ -31,6 +31,7 @@ git+https://github.com/Stoveqin/dsh-edit-send.git
 - 屏幕隐藏状态按会话保存在浏览器本地存储；模型历史本身就是持久的，重新打开 DSH 后删除效果保持。
 - 原始日志完整保留（只追加），可用 `session_event_*` 工具找回。
 - 正在回答时不能删除（会提示等回答结束）。
+- 点击「确认删除」后按钮会变成「删除中…」；失败时旁边直接显示原因，浏览器控制台也会输出 `[dsh-edit-send]` 开头的诊断信息。鼠标悬停按钮可看到当前客户端版本（如 `dsh-edit-send 1.3.0`），用来确认页面已加载新版。
 
 ## 卸载
 
@@ -69,3 +70,4 @@ git+https://github.com/Stoveqin/dsh-edit-send.git
 - The hidden state is stored per session in browser storage; model history itself is durable, so deletions survive reopening DSH.
 - The original log is append-only and fully retained; recoverable via `session_event_*` tools.
 - Deleting is refused while an answer is running.
+- After "Confirm delete" the button reads "Deleting…", a failure prints its reason right beside the button, and the browser console carries `[dsh-edit-send]` diagnostics. Hovering the button shows the loaded client version (for example `dsh-edit-send 1.3.0`).

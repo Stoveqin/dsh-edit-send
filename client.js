@@ -256,6 +256,74 @@ window.__ModuleLoader__.load({
      * Turn-tail entry: the delete button below a completed answer
      * ------------------------------------------------------------------ */
 
+    const VERSION = '1.3.0'
+
+    /** The plugin context, bound in `apply`; slot components are defined here
+     *  at factory scope, so they read it instead of a call-local `ctx`. */
+    const runtime = { ctx: null }
+
+    /** One diagnostic line, visible in the transcript and in the console. */
+    function note(message, detail) {
+      try {
+        if (detail === undefined) console.info(`[dsh-edit-send] ${message}`)
+        else console.warn(`[dsh-edit-send] ${message}`, detail)
+      } catch (error) {
+        // Console unavailable.
+      }
+    }
+
+    /** Run one deletion attempt; resolves to a result object, never throws. */
+    async function runDelete(ctx, sessionId, line) {
+      // Path 1: the typed Client Remote used by the composer's own command plane.
+      const commands = ctx.remote === undefined || ctx.remote === null ? undefined : ctx.remote.commands
+      if (commands !== undefined && commands !== null && typeof commands.execute === 'function') {
+        note(`dispatching ${line} through remote.commands`)
+        const reply = await commands.execute(sessionId, line, [])
+        if (reply === null || typeof reply !== 'object' || reply.ok !== true) {
+          const failure = reply !== null && typeof reply === 'object' && reply.error !== undefined ? reply.error : undefined
+          return { ok: false, error: failure === undefined ? '命令执行失败' : (failure.message || failure.code || '命令执行失败') }
+        }
+        const result = reply.value === null || typeof reply.value !== 'object' ? undefined : reply.value.result
+        if (result === undefined || result === null) return { ok: false, error: '命令没有返回结果' }
+        if (result.kind !== 'success') return { ok: false, error: typeof result.text === 'string' && result.text !== '' ? result.text : '删除失败' }
+        return { ok: true }
+      }
+      // Path 2: the session face's own command verb (what the shipped settings
+      // use), for a page where the commands namespace is not mounted.
+      const binding = ctx.sessions === undefined || typeof ctx.sessions.binding !== 'function'
+        ? undefined
+        : ctx.sessions.binding(sessionId)
+      const live = binding === undefined || binding === null ? undefined : binding.session
+      if (live !== undefined && live !== null && typeof live.command === 'function') {
+        note(`dispatching ${line} through session.command`)
+        const reply = await live.command(line)
+        if (reply === null || typeof reply !== 'object' || reply.ok !== true) {
+          const failure = reply !== null && typeof reply === 'object' && reply.error !== undefined ? reply.error : undefined
+          return { ok: false, error: failure === undefined ? '会话命令执行失败' : (failure.message || failure.code || '会话命令执行失败') }
+        }
+        if (reply.value === null || typeof reply.value !== 'object' || reply.value.matched !== true) {
+          return { ok: false, error: '宿主没有登记 /deluser 命令' }
+        }
+        return { ok: true }
+      }
+      return { ok: false, error: '删除命令不可用：客户端没有 commands 也没有 sessions 服务' }
+    }
+
+    /** Await one attempt, but never longer than `ms`. */
+    function withTimeout(attempt, ms) {
+      let timer
+      const deadline = new Promise((resolve) => {
+        timer = setTimeout(() => { resolve({ ok: false, error: '宿主 15 秒内没有响应' }) }, ms)
+      })
+      return Promise.race([attempt, deadline]).then((value) => {
+        clearTimeout(timer)
+        return value
+      }, (caught) => {
+        clearTimeout(timer)
+        return { ok: false, error: String(caught) }
+      })
+    }
+
     function DeleteTail(props) {
       const [confirming, setConfirming] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
@@ -263,6 +331,7 @@ window.__ModuleLoader__.load({
       useDeletedVersion()
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : null
       const turn = turnNumberOf(props.turn)
+      const turnKeyText = typeof turn === 'number' ? `#${turn}` : `未知轮次(${String(props.turn)})`
 
       const deleted = sessionId !== null && typeof turn === 'number'
         && deletedTurns(sessionId).has(turn)
@@ -270,40 +339,37 @@ window.__ModuleLoader__.load({
 
       async function doDelete() {
         if (busy) return
-        if (sessionId === null || typeof turn !== 'number') {
-          setError(label(props.t, 'missingContext', '无法定位这条问答'))
+        if (sessionId === null) {
+          note('cannot delete: the slot carries no sessionId')
+          setError(label(props.t, 'missingContext', '无法定位这条问答（没有会话 id）'))
           return
         }
-        const remote = ctx.remote
-        const commands = remote === null || remote === undefined ? undefined : remote.commands
-        if (commands === undefined || commands === null || typeof commands.execute !== 'function') {
-          setError(label(props.t, 'unavailable', '删除命令不可用'))
+        if (typeof turn !== 'number') {
+          note('cannot delete: the Turn owner prop is not a turn number', props.turn)
+          setError(label(props.t, 'missingContext', '无法定位这条问答（没有轮次号）'))
           return
         }
+        note(`trying to delete turn ${turn} of ${sessionId}`)
         setBusy(true)
         setError('')
-        try {
-          const reply = await commands.execute(sessionId, `/deluser #${turn}`, [])
-          if (reply === null || typeof reply !== 'object' || reply.ok !== true) {
-            const detail = reply !== null && typeof reply === 'object' && reply.error !== undefined
-              ? reply.error.message || reply.error.code
-              : ''
-            setError(detail === '' ? label(props.t, 'failed', '删除失败') : `${label(props.t, 'failed', '删除失败')}：${detail}`)
-          } else {
-            const result = reply.value === null || typeof reply.value !== 'object' ? undefined : reply.value.result
-            if (result === undefined || result === null || result.kind !== 'success') {
-              setError((result !== undefined && result !== null && typeof result.text === 'string' && result.text !== '')
-                ? result.text
-                : label(props.t, 'failed', '删除失败'))
-            } else {
-              markDeleted(sessionId, turn)
-              setConfirming(false)
-            }
-          }
-        } catch (caught) {
-          setError(`${label(props.t, 'failed', '删除失败')}：${String(caught)}`)
+        const line = `/deluser #${turn}`
+        const host = runtime.ctx
+        if (host === null) {
+          setBusy(false)
+          setError(label(props.t, 'unavailable', '删除命令不可用（插件尚未就绪）'))
+          return
         }
+        const outcome = await withTimeout(runDelete(host, sessionId, line), 15000)
         setBusy(false)
+        if (outcome !== null && outcome.ok === true) {
+          note(`deleted turn ${turn}`)
+          markDeleted(sessionId, turn)
+          setConfirming(false)
+          return
+        }
+        const reason = outcome === null || outcome.error === undefined ? '未知错误' : String(outcome.error)
+        note(`delete failed: ${reason}`)
+        setError(`${label(props.t, 'failed', '删除失败')}：${reason}`)
       }
 
       if (confirming) {
@@ -312,9 +378,10 @@ window.__ModuleLoader__.load({
             key: 'confirm',
             type: 'button',
             style: dangerButton,
+            title: `dsh-edit-send ${VERSION} · ${turnKeyText}`,
             disabled: busy,
             onClick: () => { void doDelete() },
-          }, label(props.t, 'confirm', '确认删除')),
+          }, busy ? label(props.t, 'deleting', '删除中…') : label(props.t, 'confirm', '确认删除')),
           h('button', {
             key: 'cancel',
             type: 'button',
@@ -326,13 +393,16 @@ window.__ModuleLoader__.load({
         ])
       }
 
-      return h('div', { style: rowStyle, 'data-edit-send': 'idle' },
+      return h('div', { style: rowStyle, 'data-edit-send': 'idle' }, [
         h('button', {
+          key: 'trigger',
           type: 'button',
           style: baseButton,
-          disabled: busy,
+          title: `dsh-edit-send ${VERSION} · ${turnKeyText}`,
           onClick: () => { setError(''); setConfirming(true) },
-        }, label(props.t, 'trigger', '删除此问答')))
+        }, label(props.t, 'trigger', '删除此问答')),
+        error === '' ? null : h('span', { key: 'error', style: errorText }, error),
+      ])
     }
 
     /* ------------------------------------------------------------------ *
@@ -340,8 +410,10 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.commands'],
+      inject: ['slots', 'locale', 'remote', 'remote.commands', 'sessions'],
       apply(ctx) {
+        runtime.ctx = ctx
+        note(`client ${VERSION} active`)
         try {
           clearLegacyState()
         } catch (error) {
@@ -354,8 +426,8 @@ window.__ModuleLoader__.load({
               trigger: '删除此问答',
               confirm: '确认删除',
               cancel: '取消',
+              deleting: '删除中…',
               missingContext: '无法定位这条问答',
-              missingMessage: '没有找到这条提问，可能已被删除',
               unavailable: '删除命令不可用',
               failed: '删除失败',
             },
@@ -363,8 +435,8 @@ window.__ModuleLoader__.load({
               trigger: 'Delete this Q&A',
               confirm: 'Confirm delete',
               cancel: 'Cancel',
+              deleting: 'Deleting…',
               missingContext: 'Could not locate this Q&A',
-              missingMessage: 'This question was not found; it may already be deleted',
               unavailable: 'Delete command is unavailable',
               failed: 'Delete failed',
             },
